@@ -1,0 +1,281 @@
+// GUI Setup functions
+
+#include "cocognut.h"
+#include "gui_setup.h"
+
+#include "main.h"
+#include "gui_main.h"
+#include "poll_handler.h"
+
+void setupSplash(void)
+{
+  #ifdef ENABLE_QRP
+    // This causes DeskLib 2.60 to crash for some reason
+
+    ref->win.splash = Window_Create("splash", 0);
+    splashText("Initialising...");
+    Window_Show(ref->win.splash, open_CENTERED);
+
+    ref->gnet.settings.setup = FALSE;
+    Event_Poll(); // To open the window
+    Event_Poll();
+  #endif
+}
+
+void removeSplash(void)
+{
+  #ifdef ENABLE_QRP
+    Window_Delete(ref->win.splash);
+    ref->win.splash = NULL;
+
+    Sprite_Delete(ref->win.templateSprites, "splash");
+  #endif
+}
+
+void setupMenus(icon_handle baricon)
+{
+  char menu[128];
+  dialog2_block *info;
+
+  Screen_CacheModeInfo();
+
+  // Create icon bar menu
+  strcpy(menu, ">Info,Help...,Configure...,Quit");
+  ref->menu.iconbar = Menu_New("CocoGnut", menu);
+
+  #ifndef DEBUG_ONLYSTARTUP
+    // Create debug menu
+    strcpy(menu, "Status,Dump Hash,Force new connection");
+    ref->menu.debug = Menu_New("Debug", menu);
+
+    // Create Gnutellanet -> Connection submenu
+    strcpy(menu, "Remove");
+    ref->menu.gnetsub = Menu_New("Connection", menu);
+
+    // Create GnutellaNet menu
+    strcpy(menu, "Connection");
+
+    if (debugGetStatus() != 0)
+      strcat(menu, "|Debug");
+
+    ref->menu.gnet = Menu_New("GnutellaNet", menu);
+    Menu_AddSubMenu(ref->menu.gnet, 0, ref->menu.gnetsub);
+
+    if (debugGetStatus() != 0)
+      Menu_AddSubMenu(ref->menu.gnet, 1, ref->menu.debug);
+
+    // Create Searches menu
+    strcpy(menu, "(None)");
+    ref->menu.search = Menu_New("Current Searches", menu);
+
+    // Create 'This Search' -> 'Result' submenu
+    strcpy(menu, "Download");
+    ref->menu.thissearchsub = Menu_New("Result", menu);
+
+    // Create 'This Search' menu
+    strcpy(menu, "Result|Close Search,Clear Search");
+    ref->menu.thissearch = Menu_New("Search", menu);
+    Menu_AddSubMenu(ref->menu.thissearch, 0, ref->menu.thissearchsub);
+
+    // Create 'Active download' -> 'Download' submenu
+    strcpy(menu, "Cancel Download,Restart Download,Return To Queue");
+    ref->menu.downloadsub = Menu_New("Download", menu);
+
+    // Create 'Active download' menu
+    strcpy(menu, "Download|Clear Completed,Clear Aborted");
+    ref->menu.download = Menu_New("Downloads", menu);
+    Menu_AddSubMenu(ref->menu.download, 0, ref->menu.downloadsub);
+
+    // Create 'Queued download' -> 'Queued download' submenu
+    strcpy(menu, "Start Now,Cancel Download");
+    ref->menu.downqueuesub = Menu_New("Queue", menu);
+
+    // Create 'Queued download' menu
+    strcpy(menu, "Download");
+    ref->menu.downqueue = Menu_New("Queue", menu);
+    Menu_AddSubMenu(ref->menu.downqueue, 0, ref->menu.downqueuesub);
+
+    // Create 'Active upload' -> 'Upload' submenu
+
+    strcpy(menu, "Cancel Upload");
+    ref->menu.uploadsub = Menu_New("Upload", menu);
+
+    // Create 'Active upload' menu
+
+    strcpy(menu, "Upload|Clear Completed,Clear Aborted");
+    ref->menu.upload = Menu_New("Uploads", menu);
+    Menu_AddSubMenu(ref->menu.upload, 0, ref->menu.uploadsub);
+  #endif
+
+  // Catch iconbar clicks
+
+  Event_Claim(event_CLICK, -2, baricon, click, ref);
+
+  // And menu clicks
+
+  Event_Claim(event_MENU, event_ANY, event_ANY,
+              menu_choice, ref);
+
+  #ifndef DEBUG_ONLYSTARTUP
+    // And keypresses
+
+    Event_Claim(event_KEY, event_ANY, event_ANY,
+                (event_handler)keyPressed, ref);
+
+    // And TASK_INITIALISE messages
+
+    EventMsg_Claim(message_TASKINITIALISE, event_ANY,
+                   (event_handler)message_TaskInit, ref);
+
+    // And URL messages
+
+    Event_Claim(event_USERMESSAGEACK, event_ANY,
+                event_ANY, message_UserMessage, ref);
+
+    // And Message_MenuDeleted/Help request messages
+
+    Event_Claim(event_USERMESSAGE, event_ANY,
+                event_ANY, message_UserMessage, ref);
+
+    Event_Claim(event_USERMESSAGERECORDED, event_ANY,
+                event_ANY, message_UserMessage, ref);
+
+    // And null polls
+
+    // Make these handlers get called at the next null poll
+
+    Event_Claim(event_NULL, event_ANY, event_ANY,
+                poll, ref);
+
+    //Event_ClaimNullIdle(poll, 0, ref);
+    //Event_ClaimNullIdle(pollEverySecond, 0, ref);
+  #endif
+
+  // Load in templates
+
+  Template_Initialise();
+
+  #ifdef ENABLE_QRP
+    ref->win.templateSprites =
+      Sprite_LoadFile("<CocoGnut$Dir>.Resources.Sprites");
+
+    Template_UseSpriteArea(ref->win.templateSprites);
+  #endif
+  Template_UseOutlineFonts();
+  Template_LoadFile("Templates");
+
+  #ifndef DEBUG_ONLYSTARTUP
+    setupSplash();
+
+    // Info window
+
+    info = Dialog2_CreateDialogBlock("info", -1, -1, NULL, NULL, NULL);
+    Menu_Warn(ref->menu.iconbar, 0, TRUE, infoWarning, (void *)info);
+    Menu_Warn(ref->menu.iconbar, 1, TRUE, infoWarning, (void *)info);
+    ref->win.info = info;
+  #endif
+}
+
+void setupWindows(void)
+{
+  // Load templates
+
+  if (ref->gnet.settings.pro)
+    ref->win.main     = Window_Create("mainpro", 39);
+  else
+    ref->win.main     = Window_Create("main", 39);
+
+  // Make the main window a pane
+
+  //#ifndef ENABLE_RESIZE
+  //  Event_Claim(event_OPEN, ref->win.main, event_ANY,
+  //              pollOpenWindow, ref);
+  //#endif
+
+  Pane2_AddMain(ref->win.main);
+
+  #ifdef ENABLE_DONATE
+    // Load the donation window
+
+    ref->win.donate = Window_Create("donation", 20);
+  #endif
+
+  #ifdef ENABLE_RESIZE
+    Event_Claim(event_OPEN, ref->win.main, event_ANY,
+                pollOpenWindow, ref);
+  #endif
+
+  // Open the current windows
+
+  ref->win.viewing    = -1;
+
+  #ifdef DEBUG_ONLYSTARTUP
+    return;
+  #endif
+
+  // Select initial icons
+
+  Icon_Select(ref->win.main, ICON_GNUTELLANET);
+
+  // Handle opens on any window (including scroll events)
+
+  Event_Claim(event_OPEN, event_ANY, event_ANY,
+              pollOpenWindow, ref);
+
+  // Event_Claim(event_REDRAW, event_ANY, event_ANY, pollOpenWindow, ref);
+
+  // Handle closes on any window
+
+  Event_Claim(event_CLOSE, event_ANY, event_ANY,
+              pollCloseWindow, ref);
+
+  // Handle clicks on any window
+
+  Event_Claim(event_CLICK, event_ANY, event_ANY,
+              click, ref);
+
+  // Set up status icons in the main window in Pro
+
+  if (ref->gnet.settings.pro)
+  {
+  }
+}
+
+void setupGUI(void)
+{
+  char welcome[129];
+  char bytes[33];
+
+  #ifdef ENABLE_FILESTORE
+    // Display the number of files shared (different for > 10 GB)
+
+    if (ref->gnet.filestore.shared_kbytes + 512 > 10485760)
+    {
+      sprintf(bytes, "%.1f GB",
+              ((ref->gnet.filestore.shared_kbytes + 512) >> 10) / 1024.0);
+    }
+    else
+    {
+      sprintf(bytes, "%d MB",
+              (int)((ref->gnet.filestore.shared_kbytes + 512) >> 10));
+    }
+
+    sprintf(welcome, "Welcome to CocoGnut. Number of files shared: %d " \
+            "(%s)", ref->gnet.filestore.entries, bytes);
+    Icon_SetText(ref->win.main, ICON_STATUS, welcome);
+  #else
+    sprintf(welcome, "Welcome to CocoGnut. Number of hosts cached: %d",
+            ref->gnet.tries);
+    Icon_SetText(ref->win.main, ICON_STATUS, welcome);
+  #endif
+
+  // Status icons
+  updateStatusIconGnutella(1);
+  updateStatusIconConnection(1);
+  updateStatusIconShare(0);
+
+  // Main logo
+  if (!ref->gnet.settings.windowLogo)
+    Icon_AlterValidation(ref->win.main, ICON_LOGO_MAIN, "");
+}
+

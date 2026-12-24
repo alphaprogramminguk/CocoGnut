@@ -1,0 +1,36 @@
+/* The network has file names and searches in UTF-8, while RISC OS has them in
+   the alphabet of the machine, usually Latin 1 with a character per byte.
+   Nothing in this file needs RISC OS; cross/test_wire.c tests it.
+
+   The functions return malloc'd strings, or NULL if out of memory. Text that
+   is not valid UTF-8 is taken to be Latin 1, as old servents send. */
+
+#ifndef COCOGNUT_CHARSET_H
+#define COCOGNUT_CHARSET_H
+
+/* What separates words in file names and searches */
+#define CHARSET_SEPARATORS " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+/* Gives the Unicode value of each of the 256 characters of the alphabet, or
+   NULL if the alphabet is UTF-8. It is Latin 1 until this is called */
+extern void charsetSetAlphabet(const unsigned int ucs[256]);
+
+/* Characters that the alphabet does not have become '_', and are counted in
+   lost (which may be NULL) */
+extern char *charsetToLocal(const char *utf8, int *lost);
+extern char *charsetToUTF8(const char *local);
+
+/* UTF-8 to paint with a font: valid, and with '_' for each character for which
+   has() is 0. Accents that it lacks disappear */
+extern char *charsetToFont(const char *utf8, int (*has)(unsigned int));
+
+/* Converts a file name in our alphabet to or from RISC OS standards, where .
+   is / and a space is a hard one. To RISC OS, the output can be twice as long,
+   as a hard space is C2 A0 in UTF-8 */
+extern void convertFilenameROS(const char *input, char *output, int toriscos);
+
+/* UTF-8 in lower case and without accents, for comparing: other servents
+   ignore those too. Control characters become spaces */
+extern char *charsetFold(const char *utf8);
+
+#endif

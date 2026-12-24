@@ -1,0 +1,2 @@
+extern void loadUDPHostCaches(void);
+extern void findHosts(int time);

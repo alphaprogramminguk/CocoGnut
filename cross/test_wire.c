@@ -1,0 +1,311 @@
+/* Host tests and fuzzing for c/wire, c/netstream and c/charset: see test.sh */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <zlib.h>
+
+#include "wire.h"
+#include "netstream.h"
+#include "charset.h"
+
+static struct gnet_id id = {"0123456789abcde"};
+static int calls;
+
+static void decodeAll(const void *message, int length)
+{
+  struct wireReader r;
+  struct wireHeader h;
+  struct wirePong pong; struct wireBye bye; struct wireQuery query;
+  struct wirePush push; struct wireVendor vendor; struct wireHits hits;
+  struct wireHit hit; struct wireHost hosts[300];
+  int i;
+
+  wireReadHosts(message, length, message, hosts, 300);
+  wireReaderInit(&r, message, length);
+  if (!wireReadHeader(&r, &h)) return;
+#define TRY(call) do { struct wireReader c = r; calls += call; } while (0)
+  TRY(wireReadPong(&c, &pong));
+  TRY(wireReadBye(&c, &bye));
+  TRY(wireReadQuery(&c, &query) && strlen(query.text) < 70000);
+  TRY(wireReadPush(&c, &push));
+  TRY(wireReadVendor(&c, &vendor));
+  { struct wireReader c = r;
+    if (wireReadHits(&c, &hits))
+      for (i = 0; i < hits.count; i++) {
+        /* wireReadHits promises that these are all there */
+        assert(wireReadHit(&hits.results, &hit));
+        calls += strlen(hit.name) + strlen(hit.info) + strlen(hit.sha1);
+      } }
+}
+
+static int makeHits(unsigned char *buf, int size)
+{
+  struct wireWriter w;
+  unsigned char ggep[] = {0xC3, 0x81, 'H', 0x40 | 21, 1, 1,2,3,4,5,6,7,8,9,10,
+                          11,12,13,14,15,16,17,0x1C,19,20, 0};
+
+  wireWriterInit(&w, buf, size);
+  wireWriteHeader(&w, &id, 0x81, 4, 0);
+  wireWrite8(&w, 3); wireWrite16(&w, 53981); wireWriteIP(&w, 0x04030201);
+  wireWrite32(&w, 1000);
+  wireWrite32(&w, 7); wireWrite32(&w, 123456); wireWriteString(&w, "a song.mp3");
+  wireWriteString(&w, "128 kbps\x1Curn:sha1:PLSTHIPQGSSZTS5FJUPAKUZWUGYQYPFB");
+  wireWrite32(&w, 8); wireWrite32(&w, 9); wireWriteString(&w, "b");
+  wireWriteBytes(&w, ggep, sizeof(ggep));
+  wireWrite32(&w, 9); wireWrite32(&w, -1); wireWriteString(&w, "c");
+  /* 5 GB, as COBS encodes it */
+  wireWriteString(&w, "urn:sha1:PLSTHIPQGSSZTS5FJUPAKUZWUGYQYP'B\x1C"
+                      "\xC3\xC2LF\x46\x01\x01\x01\x03\x40\x01");
+  wireWriteBytes(&w, "GTKG", 4); wireWrite8(&w, 2);
+  wireWrite8(&w, 1 | 4); wireWrite8(&w, 1);
+  wireWriteBytes(&w, &id, 16);
+  return wireFinish(&w);
+}
+
+static void testMessages(void)
+{
+  unsigned char buf[2048], raw[20] = {0};
+  struct wireReader r; struct wireHeader h; struct wireHits hits;
+  struct wireHit hit; struct wireWriter w; struct wireHost hosts[4];
+  struct wireBye bye; struct wireQuery q;
+  char sha1[WIRE_SHA1];
+  int length = makeHits(buf, sizeof(buf)), i, ip, port;
+
+  assert(length > 0);
+  wireReaderInit(&r, buf, length);
+  assert(wireReadHeader(&r, &h) && h.type == 0x81 && h.length == length - 23);
+  assert(wireReadHits(&r, &hits) && hits.port == 53981 && hits.ip == 0x04030201);
+  assert(!strcmp(hits.vendor, "GTKG") && hits.push == 1 && hits.busy == 0);
+  assert(!memcmp(&hits.servent, &id, 16));
+  assert(wireReadHit(&hits.results, &hit) && hit.index == 7 && hit.size == 123456);
+  assert(!strcmp(hit.info, "128 kbps") && !strcmp(hit.sha1, "PLSTHIPQGSSZTS5FJUPAKUZWUGYQYPFB"));
+  /* A GGEP hash containing the HUGE separator */
+  assert(wireReadHit(&hits.results, &hit) && strlen(hit.sha1) == 32);
+  /* A hash trying to get into the SQL */
+  assert(wireReadHit(&hits.results, &hit) && hit.sha1[0] == 0);
+  assert(hit.size == 5LL << 30);
+  /* Cut short anywhere, this must be refused or at least harmless */
+  for (i = 0; i < length; i++) {
+    unsigned char *cut = malloc(i ? i : 1);
+    memcpy(cut, buf, i); decodeAll(cut, i); free(cut);
+  }
+  assert(makeHits(buf, 100) == -1);
+
+  /* RFC 4648 */
+  memcpy(raw, "foobar", 6); wireSha1Text(raw, sha1);
+  assert(!strncmp(sha1, "MZXW6YTBOI", 9) && strlen(sha1) == 32);
+
+  /* A host cache's pong */
+  wireWriterInit(&w, buf, sizeof(buf));
+  wireWriteHeader(&w, &id, 1, 1, 0);
+  wireWrite16(&w, 6346); wireWriteIP(&w, 0); wireWrite32(&w, 0); wireWrite32(&w, 0);
+  wireWrite8(&w, 0xC3); wireWrite8(&w, 0x02); wireWriteBytes(&w, "DU", 2);
+  wireWrite8(&w, 0x41); wireWrite8(&w, 9);
+  wireWrite8(&w, 0x83); wireWriteBytes(&w, "IPP", 3); wireWrite8(&w, 0x40 | 12);
+  wireWriteBytes(&w, "\x08\x08\x04\x04\xCA\x18" "\x0A\x00\x00\x01\xCA\x18", 12);
+  length = wireFinish(&w);
+  assert(wireReadHosts(buf, length, &id, hosts, 4) == 1 && hosts[0].port == 6346);
+  buf[0]++; assert(wireReadHosts(buf, length, &id, hosts, 4) == -1);
+
+  wireReaderInit(&r, "\xF5\x01" "Busy\r\nX: y", 12);
+  assert(wireReadBye(&r, &bye) && bye.code == 501 && !strcmp(bye.text, "Busy"));
+  wireReaderInit(&r, "\0\0abc", 5); assert(!wireReadQuery(&r, &q));
+  wireReaderInit(&r, "\0\0abc", 6); assert(wireReadQuery(&r, &q) && !strcmp(q.text, "abc"));
+
+  assert(wireParseAddress("8.8.4.4:53981, 1.", &ip, &port) == 13 && port == 53981);
+  assert(wireParseAddress("8.8.4.4", &ip, &port) == 7);
+  assert(!wireParseAddress("8.8.4.256:1", &ip, &port) && !wireParseAddress("8.8.4", &ip, &port));
+  assert(!wireParseAddress("8.8.4.4:70000", &ip, &port) && !wireParseAddress("", &ip, &port));
+  wireParseAddress("192.168.1.1:80", &ip, &port); assert(!wirePublicAddress(ip, port));
+  wireParseAddress("8.8.4.4:80", &ip, &port);
+  assert(wirePublicAddress(ip, port) && !wirePublicAddress(ip, 0));
+}
+
+static void testStream(int compress, int step)
+{
+  struct netStream a = {0}, b = {0};
+  unsigned char buf[2048], big[60000];
+  const unsigned char *message;
+  struct wireWriter w;
+  int i, n, length = makeHits(buf, sizeof(buf)), bigLength, got = 0;
+
+  for (i = 0; i < (int)sizeof(big); i++) big[i] = rand();
+  wireWriterInit(&w, big, sizeof(big));
+  wireWriteHeader(&w, &id, 0x30, 1, 0);
+  w.length = sizeof(big);
+  bigLength = wireFinish(&w);
+
+  if (compress) { assert(streamDeflate(&a)); assert(streamInflate(&b)); }
+  for (i = 0; i < 20; i++) assert(streamQueue(&a, buf, length));
+  assert(streamQueue(&a, big, bigLength));
+  if (compress) assert(a.outLength < bigLength + 20 * length);
+
+  while (a.outLength > 0) {
+    unsigned char *part;
+    n = a.outLength < step ? a.outLength : step;
+    part = malloc(n); memcpy(part, a.out, n);
+    streamSent(&a, n);
+    streamFeed(&b, part, n);
+    while ((n = streamNext(&b, &message)) > 0) {
+      assert(got < 20 ? n == length && !memcmp(message, buf, n)
+                      : n == bigLength && !memcmp(message, big, n));
+      got++;
+    }
+    assert(n == 0);
+    free(part);
+  }
+  assert(got == 21);
+
+  for (i = 0; streamQueue(&a, big, bigLength); i++) assert(i < 10);
+  memset(buf, 0xFF, sizeof(buf));
+  streamFeed(&b, buf, sizeof(buf));
+  assert(streamNext(&b, &message) == -1);
+  streamFree(&a); streamFree(&b); streamFree(&b);
+}
+
+static void testBomb(void)
+{
+  /* Megabytes of pings in little data must not all be held in memory */
+  struct netStream a = {0}, b = {0};
+  const unsigned char *message;
+  unsigned char ping[23] = {0};
+  int i, n = 0;
+
+  streamDeflate(&a); streamInflate(&b);
+  for (i = 0; i < 5000; i++) streamQueue(&a, ping, 23);
+  streamFeed(&b, a.out, a.outLength);
+  while (streamNext(&b, &message) == 23) n++;
+  assert(n == 5000 && b.inSize <= 4096);
+  streamFree(&a); streamFree(&b);
+}
+
+static void same(char *got, const char *wanted)
+{
+  if (got == NULL || strcmp(got, wanted)) { printf("%s, not %s\n", got, wanted); abort(); }
+  free(got);
+}
+
+static void ros(const char *local, const char *disc)
+{
+  char out[100];
+
+  convertFilenameROS(local, out, 1); assert(strcmp(out, disc) == 0);
+  convertFilenameROS(disc, out, 0);  assert(strcmp(out, local) == 0);
+}
+
+static void testCharset(void)
+{
+  unsigned int ucs[256];
+  int i, lost;
+
+  /* As Latin 1, until told otherwise */
+  ros("\xE0 la.mp3", "\xE0\xA0la/mp3");
+  same(charsetToLocal("Caf\xC3\xA9 e\xCC\x81", &lost), "Caf\xE9 e"); assert(lost == 0);
+  same(charsetToLocal("\xE6\x97\xA5\xF0\x9F\x98\x80.mp3", &lost), "__.mp3"); assert(lost == 2);
+  same(charsetToLocal("Caf\xE9", &lost), "Caf\xE9"); /* Not UTF-8 */
+  same(charsetToLocal("\xC0\xAF", NULL), "\xC0\xAF"); /* Overlong / is not a / */
+  same(charsetToLocal("\xC2\x85", NULL), "_"); /* Control character */
+  same(charsetToLocal("a\xE2\x82", NULL), "a\xE2_"); /* Cut short */
+  same(charsetToUTF8("Caf\xE9"), "Caf\xC3\xA9");
+  same(charsetFold("CAF\xC3\x89 \xC3\x98\xC3\x9F\xC3\x97\xC3\xBF E\xCC\x81\n"),
+       "cafe \xC3\xB8\xC3\x9F\xC3\x97y e ");
+  same(charsetFold("CAF\xC9"), "cafe");
+
+  /* RISC OS has the euro at 0x80, and not all characters are defined */
+  for (i = 0; i < 256; i++) ucs[i] = i;
+  ucs[0x80] = 0x20AC; ucs[0x83] = -1;
+  charsetSetAlphabet(ucs);
+  same(charsetToLocal("5\xE2\x82\xAC", &lost), "5\x80"); assert(lost == 0);
+  same(charsetToUTF8("5\x80\x83"), "5\xE2\x82\xAC_");
+
+  charsetSetAlphabet(NULL);
+  ros("\xC3\xA0 la.mp3", "\xC3\xA0\xC2\xA0la/mp3"); /* This has an A0 in the a-grave */
+  same(charsetToLocal("\xE6\x97\xA5", &lost), "\xE6\x97\xA5"); assert(lost == 0);
+  same(charsetToUTF8("\xF0\x9F\x98\x80"), "\xF0\x9F\x98\x80");
+  same(charsetToLocal("Caf\xE9", NULL), "Caf\xC3\xA9");
+}
+
+static int hasSome(unsigned int c) { return (c >= 0x20 && c < 0x250 && c != 0x7F) || c == 0x65E5; }
+
+static void testToFont(void)
+{
+  same(charsetToFont("\xC5\x81\xC3\xB3 \xE6\x97\xA5\xE6\x9C\xAC", hasSome), "\xC5\x81\xC3\xB3 \xE6\x97\xA5_");
+  same(charsetToFont("e\xCC\x81\xF0\x9F\x98\x80\x1F", hasSome), "e__"); /* Accent, emoji, control */
+  same(charsetToFont("Caf\xE9", hasSome), "Caf\xC3\xA9"); /* Not UTF-8 */
+}
+
+static void testDamagedGgep(void)
+{
+  /* Each of these starts a GGEP block that only fails at the end of the
+     message. Looking at them all takes over a second for each message */
+
+  static unsigned char buf[65000];
+  struct wireReader    r;
+  struct wireQuery     query;
+  clock_t              start = clock();
+  int                  i;
+
+  memcpy(buf, "\0\0a", 4);
+
+  for (i = 4; i + 5 <= (int)sizeof(buf); i += 5)
+    memcpy(buf + i, "\x1C\xC3\x01xB", 5);
+
+  for (i = 0; i < 20; i++)
+  {
+    wireReaderInit(&r, buf, sizeof(buf));
+    wireReadQuery(&r, &query);
+  }
+
+  assert(clock() - start < CLOCKS_PER_SEC);
+}
+
+static void fuzz(int rounds)
+{
+  unsigned char buf[2048], ggep[64];
+  char out[128];
+  unsigned int alphabet[256];
+  int i, j, length, good = makeHits(buf, sizeof(buf));
+
+  for (i = 0; i < 256; i++) alphabet[i] = i % 3 ? i * 300 : -1;
+
+  for (i = 0; i < rounds; i++) {
+    unsigned char *copy;
+    struct netStream s = {0};
+    const unsigned char *message;
+
+    length = rand() % 4 ? good : rand() % good + 1;
+    copy = malloc(length); memcpy(copy, buf, length);
+    for (j = rand() % 12; j >= 0; j--) copy[rand() % length] = rand() % 3 ? rand() : 0;
+    decodeAll(copy, length);
+    if (i % 2) streamInflate(&s);
+    streamFeed(&s, copy, length);
+    for (j = 0; j < 100 && streamNext(&s, &message) > 0; j++) ;
+    streamFree(&s);
+    free(copy);
+
+    for (j = 0; j < 64; j++) ggep[j] = rand();
+    ggep[0] = 0xC3; ggep[1] = rand() % 2 ? 0xE1 : 0xC1; ggep[2] = 'H'; ggep[3] = 0x40 | rand() % 60;
+    ggep[63] = 0;
+    if (i % 1000 == 0) charsetSetAlphabet(i % 2000 ? NULL : alphabet);
+    free(charsetToLocal((char *)ggep + 4, NULL));
+    free(charsetToFont((char *)ggep + 4, hasSome));
+    free(charsetToUTF8((char *)ggep + 4)); free(charsetFold((char *)ggep + 4));
+    calls += wireGgepFind(ggep, 64, "H", out, sizeof(out));
+  }
+}
+
+int main(int argc, char **argv)
+{
+  srand(1);
+  testMessages();
+  testToFont(); /* Before the alphabet is changed */
+  testCharset();
+  testStream(0, 1); testStream(0, 1000); testStream(1, 1); testStream(1, 1000);
+  testBomb();
+  testDamagedGgep();
+  fuzz(argc > 1 ? atoi(argv[1]) : 1000000);
+  puts("All OK");
+  return 0;
+}

@@ -1,0 +1,106 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <swis.h>
+
+#include "namefont.h"
+#include "charset.h"
+
+// File names can have characters that our alphabet, and so the desktop font,
+// does not. Those names are in a UTF-8 version of the font
+
+static int           namefont = 0;                 // Font handle, or 0
+static unsigned char namefontchars[0x10000 / 8];   // A bit for each it has
+
+static int nameFontHas(unsigned int character)
+{
+  // The Font Manager ignores all but the lowest 16 bits
+
+  return character < 0x10000 &&
+         (namefontchars[character / 8] >> character % 8 & 1);
+}
+
+static int findNameFont(const char *name, int length, int width, int height)
+{
+  char identifier[128];
+
+  snprintf(identifier, sizeof(identifier), "\\F%.*s\\EUTF8", length, name);
+
+  return _swix(Font_FindFont, _INR(1,5) | _OUT(0), identifier, width, height,
+               0, 0, &namefont) == NULL;
+}
+
+void setupNameFont(void)
+{
+  // RISC OS 4 has no UTF-8 fonts, and shows '_' instead
+
+  int        desktop, size, width = 192, height = 192, found = 0;
+  int        character, following, internal;
+  char       *identifier;
+  const char *name;
+
+  if (_swix(Wimp_ReadSysInfo, _IN(0) | _OUT(0), 8, &desktop) == NULL &&
+      desktop != 0 &&
+      _swix(Font_ReadDefn, _INR(0,1) | _IN(3) | _OUT(2), desktop, 0,
+            0x4C4C5546, &size) == NULL &&
+      (identifier = calloc(1, size + 1)) != NULL)
+  {
+    if (_swix(Font_ReadDefn, _INR(0,1) | _IN(3) | _OUTR(2,3), desktop,
+              identifier, 0x4C4C5546, &width, &height) == NULL)
+    {
+      name  = strstr(identifier, "\\F");
+      name  = name != NULL ? name + 2 : identifier;
+      found = findNameFont(name, strcspn(name, "\\"), width, height);
+    }
+
+    free(identifier);
+  }
+
+  if (!found && !findNameFont("Homerton.Medium", 15, width, height))
+  {
+    namefont = 0;
+    return;
+  }
+
+  for (character = 0; character >= 0 && character < 0x10000;
+       character = following)
+  {
+    if (_swix(Font_EnumerateCharacters, _INR(0,1) | _OUTR(1,2), namefont,
+              character, &following, &internal) != NULL)
+      break;
+
+    // The font manager takes control characters as commands
+
+    if (internal != -1 && character >= 0x20 && character != 0x7F)
+      namefontchars[character / 8] |= 1 << character % 8;
+
+    if (following <= character)
+      break;
+  }
+}
+
+void loseNameFont(void)
+{
+  if (namefont != 0)
+    _swix(Font_LoseFont, _IN(0), namefont);
+
+  namefont = 0;
+}
+
+int nameFont(void)
+{
+  return namefont;
+}
+
+char *nameForFont(const char *utf8)
+{
+  // Returns a malloc'd string, or NULL if the desktop font will do
+
+  char *local;
+  int  lost = 0;
+
+  local = charsetToLocal(utf8, &lost);
+  free(local);
+
+  return namefont != 0 && lost > 0 ? charsetToFont(utf8, nameFontHas) : NULL;
+}

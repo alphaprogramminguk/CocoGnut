@@ -1,0 +1,17 @@
+extern int activeUploads(void);
+extern void uploadView(void);
+extern int uploadGetRealIndex(const char *line);
+extern void uploadGETReceivedFromPush(int connection, char *data);
+extern void uploadGETReceived(int connection, char *data);
+extern int newUpload(int index);
+extern void uploadCloseConnection(int num, char reason[]);
+extern void uploadRangeHeader(int num, const char *data);
+extern void uploadHeadersReceived(int num);
+extern void uploadFillBuffer(int num);
+extern void uploadPoll(int num);
+extern int uploadFromIconBase(int iconbase, char queued);
+extern void uploadPushReceived(int ip, char iptext[], int port, int index);
+extern void uploadConnectedSocket(int num);
+extern void clearUpload(int num);
+extern void uploadQueuePoll(void);
+extern int uploadForcedToClear(void);

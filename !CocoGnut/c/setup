@@ -1,0 +1,740 @@
+// Setting up arrays etc.
+
+#include <time.h>
+
+#include "cocognut.h"
+#include "setup.h"
+
+#include "connection_lib.h"
+#include "main.h"
+#include "gnet_main.h"
+#include "gui_main.h"
+#include "gui_monitor.h"
+#include "gnet_hostcache.h"
+#include "gwebcache.h"
+#include "uhc.h"
+
+filing_objtype Filing_GetObjType(char *file)
+{
+  filing_objtype objtype;
+  int            loadaddr, execaddr, length, attrib, filetype;
+
+  Filing_ReadCatalogue(file, &objtype, &loadaddr, &execaddr,
+                       &length, &attrib, &filetype);
+
+  return objtype;
+}
+
+void incomingInit(void)
+{
+  // Open up the relevant port, ready for incoming connections
+
+  int port, giveup, i, different = FALSE, gaveup = FALSE, handle = 0;
+  int actual = 0;
+
+  if (ref->gnet.settings.allow_incoming)
+  {
+    // We will retry opening different ports up to 10 times
+
+    port   = ref->gnet.settings.port;
+    giveup = port + 16;
+
+    for (i = port; i < giveup; i++)
+    {
+      handle = socketListen(i);
+
+      switch (handle)
+      {
+        case -4:// No sockets left to create the connection
+          gaveup    = TRUE;
+          i         = giveup;
+          break;
+
+        case -7:// Couldn't listen on that port
+          different = TRUE;
+          break;
+
+        default:
+          actual = i;
+          i      = giveup;
+          break;
+      }
+    }
+
+    if (gaveup)
+    {
+      errorReport(0, "Could not open an incoming port because there " \
+                   "were no free sockets to create a connection");
+      ref->gnet.port = 0;
+    }
+    else
+    {
+      if (handle == -7)
+      {
+        errorReport(0, "Unable to find any available ports to listen "\
+                        "on (tried 16 different port numbers)");
+        ref->gnet.port = 0;
+      }
+      else
+      {
+        if (different)
+          errorReport(0, "Incoming port is %d, instead of %d because "\
+                          "%d was already bound", actual, port, port);
+
+        ref->gnet.port   = actual;
+        ref->gnet.socket = handle;
+      }
+    }
+  }
+}
+
+void setupCore(void)
+{
+  int i;
+
+  loadGWebCaches();
+  loadHostCaches();
+  loadUDPHostCaches();
+
+  // Initialise socket debugging
+
+  for (i = 1; i < 256; i++)
+  {
+    ref->gnet.socketActive[i] = FALSE;
+  }
+
+  ref->gnet.socketActive[0] = -1;
+
+  // Set up monitor
+
+  monitorInit();
+
+  // Set up searches
+
+  ref->gnet.search = calloc(SEARCH_ENTRIES, sizeof(struct search));
+
+  if (ref->gnet.search == NULL)
+    errorReportFatal(0, "Not enough room to allocate memory for search table. Please increase the WimpSlot.");
+
+  // Prepare to accept incoming connections
+
+  incomingInit();
+}
+
+void choicesError(char *error)
+{
+  errorReport(0, "Problem reading configuration file - %s - If you " \
+              "delete Choices:CocoGnut.Choices, the defaults will " \
+              "be used", error);
+
+  shutdown();
+}
+
+void choicesInput(FILE *file, char *search, char *output)
+{
+  // Will do a search from the current position in the file, and if that
+  // fails, we'll rewind() and do the same again
+
+  int  rewound = 0, variable_length, complete = FALSE;
+  char input[356], *found, error_return;
+
+  // If the search string starts with an "=", it means 'do not return
+  // an error if it's not found
+
+  if (search[0] == '=')
+  {
+    error_return = FALSE;
+    search++; // Skip the =
+  }
+  else
+    error_return = TRUE;
+
+  variable_length = strlen(search);
+
+  while (rewound <= 1)
+  {
+    if (fgets(input, sizeof(input), file) == NULL)
+    {
+      // An error occurred; rewinding file
+
+      rewind(file);
+      rewound++;
+      continue;
+    }
+
+    // Disregard newlines and replace with null
+
+    input[strcspn(input, "\n")] = 0;
+
+    if (strncmp(input, search, variable_length) == 0)
+    {
+      found = strchr(input, '=');
+
+      if (found == NULL)
+      {
+        snprintf(input, sizeof(input), "%s variable not in required format in " \
+                "Choices file. It should be %s=<parameters>",
+                search, search);
+        choicesError(input);
+      }
+      else
+      {
+        strncpy(output, found + 1, 255);
+        complete = TRUE;
+      }
+
+      break;
+    }
+  }
+
+  if (!complete)
+  {
+    if (error_return)
+    {
+      sprintf(input, "Variable '%s' not found in configuration file",
+              search);
+      choicesError(input);
+    }
+    else
+    {
+      strcpy(output, "");
+    }
+  }
+}
+
+void setupReadConfig(void)
+{
+  // (Re)reads the present configuration
+
+  char input[256];
+  int  version, rewriteChoices = FALSE, returnval;
+  #ifdef ENABLE_FILESTORE
+    int  uploads = 0;
+  #endif
+  FILE *file, *fileNew;
+  struct tm timeStruct;
+
+  // Check Choices$Path is valid
+
+  if (!OS_ReadVarVal("Choices$Write", input, 256))
+  {
+    errorReportFatal(0, "<Choices$Write> is not set. You must be " \
+                     "using the new !Boot sequence or at least have " \
+                     "!Choices loaded in order to use CocoGnut.");
+  }
+
+  // Choices$Path does exist. Check if there a CocoGnut.Choices file
+
+  file = fopen("Choices:CocoGnut.Choices", "rb");
+
+  if (file == NULL)
+  {
+    // Create the directory
+
+    E(SWI(2, 0, SWI_OS_File, 8, "<Choices$Write>.CocoGnut"));
+
+    // Copy the file
+
+    E(SWI(4, 0, SWI_OS_FSControl, 26, "<CocoGnut$Dir>.Resources.Defaults",
+            "<Choices$Write>.CocoGnut.Choices", 2));
+
+    errorReport(0, "Welcome to CocoGnut. In order to set up CocoGnut "\
+                 "for use, please check the current configuration, " \
+                 "save it and reload !CocoGnut.");
+
+    // Open it in an editor
+
+    E(OS_CLI("Filer_Run <Choices$Write>.CocoGnut.Choices"));
+    shutdown();
+    return;
+  }
+
+  // The file is present and hopefully active
+
+  // Get version number
+
+  choicesInput(file, "Version", input);
+
+  version = atoi(input);
+
+  switch (version)
+  {
+    case 100:
+    case 101:
+      rewriteChoices = TRUE;
+      errorReport(0, "This version supports uploading, so please " \
+                   "ensure that you upgrade your configuration file " \
+                   "to cater for this.");
+      sendURL("file:///<CocoGnut$Dir>/Manual/upgrading/101.html");
+
+    case 110:
+    case 111:
+    case 112:
+    case 113:
+    case 114:
+      rewriteChoices = TRUE;
+      errorReport(0, "This version supports Ultrapeers. Some " \
+                  "configuration settings have been changed. Please " \
+                  "read the manual page that should open now.");
+      sendURL("file:///<CocoGnut$Dir>/Manual/upgrading/114.html");
+      break;
+
+    case 120:
+    case 121:
+      rewriteChoices = TRUE;
+      break;
+
+    case VERSIONINT:
+      // Current version
+      break;
+  }
+
+  // Rewrite the file if necessary
+
+  if (rewriteChoices)
+  {
+    // Copy each line across, altering some lines as necessary
+
+    fclose(file);
+
+    file    = fopen("<Choices$Write>.CocoGnut.Choices",    "r+");
+    fileNew = fopen("<Choices$Write>.CocoGnut.ChoicesNew", "w");
+
+    if (file == NULL)
+    {
+      errorReportFatal(0, "Could not open Choices file for reading");
+    }
+    else if (fileNew == NULL)
+    {
+      errorReportFatal(0, "Could not open ChoicesNew file for writing");
+    }
+    else
+    {
+      errorReport(0, "Thank you for upgrading CocoGnut to version " \
+                  VERSION_DATE);
+
+      while (!feof(file))
+      {
+        if (fgets(input, 255, file) == NULL)
+          break;
+        else
+        {
+          if (strncmp(input, "Version=", 8) == 0)
+          {
+            // Rewrite version number
+
+            fprintf(fileNew, "Version=%d\n", VERSIONINT);
+          }
+          else if (strncmp(input, "GnetMin=", 8) == 0 && version <= 114)
+          {
+            // Add the GnetPeerMode header, defaulting to auto
+
+            fprintf(fileNew, "GnetPeerMode=%d\n", AUTO);
+            fputs(input, fileNew);
+          }
+          else if (strncmp(input, "GnetMax=", 8) == 0 && version <= 114)
+          {
+            // Add the GnetUltrapeers=3 and GnetTryMax=20 headers
+
+            fputs(input, fileNew);
+            fprintf(fileNew, "GnetUltrapeers=%d\nGnetTryMax=%d\n" \
+                    "\n| GUI\n\nWindowLogo=1\nDonate=%d %d %d %d %d %d %d\n",
+                    DEFAULT_ULTRAPEERS, DEFAULT_TRYMAX, DONATE_UNSET,
+                    DONATE_UNSET, DONATE_UNSET, DONATE_UNSET,
+                    DONATE_UNSET, DONATE_UNSET, DONATE_UNSET);
+          }
+          else if (strncmp(input, "WindowLogo=1", 12) == 00 &&
+                   version <= 121)
+          {
+            fputs(input, fileNew);
+            fprintf(fileNew, "Donate=%d %d %d %d %d %d %d\n",
+              DONATE_UNSET, DONATE_UNSET, DONATE_UNSET, DONATE_UNSET,
+              DONATE_UNSET, DONATE_UNSET, DONATE_UNSET);
+          }
+          else
+          {
+            // Just copy the line across
+
+            fputs(input, fileNew);
+          }
+        }
+      }
+
+      fclose(file);
+      fclose(fileNew);
+
+      File_Delete("<Choices$Write>.CocoGnut.Choices");
+      File_Copy("<Choices$Write>.CocoGnut.ChoicesNew",
+                "<Choices$Write>.CocoGnut.Choices", 1 << 7);
+
+      file = fopen("Choices:CocoGnut.Choices", "rb");
+    }
+  }
+
+  // Get host information (IP, Port, Force IP)
+
+  // Incoming port number
+
+  choicesInput(file, "Port", input);
+
+  if (atoi(input) < 0 || atoi(input) > 65535)
+  {
+    choicesError("Port number must be an integer between 0 (for 'no " \
+                 "incoming port') and 65535");
+  }
+
+  ref->gnet.config.port   = atoi(input);
+  ref->gnet.settings.port = atoi(input);
+
+  // Force IP address
+
+  choicesInput(file, "ForceIP", input);
+
+  if (atoi(input) != 0 && atoi(input) != 1)
+  {
+    choicesError("ForceIP value must be 1 for 'yes' or 0 for 'no");
+  }
+
+  ref->gnet.settings.force_ip =
+  ref->gnet.config.force_ip   = atoi(input);
+
+  // IP address
+
+  choicesInput(file, "IPAddress", input);
+
+  ref->gnet.config.ip = getIPInteger(input);
+
+  // Only set the present value of the IP if it's forced. Otherwise,
+  // try and get it manually
+
+  if (ref->gnet.config.force_ip)
+    ref->gnet.settings.ip = ref->gnet.config.ip;
+  else
+    ref->gnet.settings.ip = 0;
+
+  // Allow incoming connections
+
+  choicesInput(file, "AllowIncoming", input);
+
+  if (atoi(input) != 0 && atoi(input) != 1)
+  {
+    choicesError("AllowIncoming value must be 1 for 'yes' or 0 for 'no");
+  }
+
+  ref->gnet.config.allow_incoming =
+  ref->gnet.settings.allow_incoming = atoi(input);
+
+  #ifdef ENABLE_QRP
+    // Gnutellaneet peer mode
+
+    choicesInput(file, "GnetPeerMode", input);
+
+    if (atoi(input) < AUTO || atoi(input) > ULTRAPEER)
+    {
+      choicesError("GnetPeerMode value must be >= 0 and <= 3");
+    }
+
+    ref->gnet.mode = atoi(input);
+  #endif
+
+  // Minimum Gnutellanet connections
+
+  choicesInput(file, "GnetMin", input);
+
+  if (atoi(input) < 0)
+  {
+    choicesError("GnetMin value must be >= 0");
+  }
+
+  ref->gnet.config.gnet_min =
+  ref->gnet.settings.gnet_min = atoi(input);
+
+  // Maximum Gnutellanet connections
+
+  choicesInput(file, "GnetMax", input);
+
+  if (atoi(input) < 0 || atoi(input) < ref->gnet.config.gnet_min)
+  {
+    choicesError("GnetMax value must be >= 0 and >= GnetMin");
+  }
+
+  ref->gnet.config.gnet_max =
+  ref->gnet.settings.gnet_max = atoi(input);
+
+  #ifdef ENABLE_QRP
+    // Number of Ultrapeers to connect to
+
+    choicesInput(file, "GnetUltrapeers", input);
+
+    if (atoi(input) < 0)
+    {
+      choicesError("GnetUltrapeers value must be >= 0");
+    }
+
+    ref->gnet.config.ultrapeers_aim =
+    ref->gnet.settings.ultrapeers_aim = atoi(input);
+
+    // Number of Ultrapeers to simultaneously connect to
+
+    choicesInput(file, "GnetTryMax", input);
+
+    if (atoi(input) < 0)
+    {
+      choicesError("GnetTryMax value must be >= 0");
+    }
+
+    ref->gnet.config.ultrapeers_try =
+    ref->gnet.settings.ultrapeers_try = atoi(input);
+  #endif
+
+  // GUI logo
+
+  choicesInput(file, "WindowLogo", input);
+
+  if (atoi(input) < 0 || atoi(input) > 1)
+  {
+    choicesError("WindowLogo value must be 0 or 1");
+  }
+
+  ref->gnet.config.windowLogo = ref->gnet.settings.windowLogo = atoi(input);
+
+  // Donated
+
+  choicesInput(file, "Donate", input);
+
+  if (atoi(input) < -2)
+  {
+    choicesError("Donate value cannot be less than -2");
+  }
+
+  // ref->gnet.config.donate = ref->gnet.settings.donate = atoi(input);
+
+  returnval = sscanf(input, "%d %d %d %d %d %d %d", &timeStruct.tm_sec,
+    &timeStruct.tm_min, &timeStruct.tm_hour, &timeStruct.tm_mday,
+    &timeStruct.tm_mon, &timeStruct.tm_year, &timeStruct.tm_isdst);
+
+  if (returnval == 1)
+  {
+    // Unset or already values
+
+    ref->gnet.config.donate = ref->gnet.settings.donate = timeStruct.tm_sec;
+  }
+  else if ((returnval != 7) ||
+      (timeStruct.tm_sec   == 0 && timeStruct.tm_min  == 0 &&
+       timeStruct.tm_hour  == 0 && timeStruct.tm_mday == 0 &&
+       timeStruct.tm_mon   == 0 && timeStruct.tm_year == 0 &&
+       timeStruct.tm_isdst == 0))
+  {
+    ref->gnet.config.donate = ref->gnet.settings.donate = DONATE_UNSET;
+  }
+  else
+  {
+    ref->gnet.config.donate = ref->gnet.settings.donate =
+      mktime(&timeStruct);
+  }
+
+  // Downloading directory
+
+  choicesInput(file, "DirectoryDownloading", input);
+
+  if (Filing_GetObjType(input) == filing_NOTFOUND ||
+      Filing_GetObjType(input) == filing_FILE)
+  {
+    choicesError("The directory set for incomplete, downloaded files " \
+                 "(DirectoryDownloading) is not presently set to a valid " \
+                 "directory");
+  }
+
+  if (ref->gnet.config.dir_download == 0)
+  {
+    free(ref->gnet.config.dir_download);
+    free(ref->gnet.settings.dir_download);
+  }
+
+  ref->gnet.config.dir_download   = malloc(strlen(input) + 1);
+  ref->gnet.settings.dir_download = malloc(strlen(input) + 1);
+
+  strcpy(ref->gnet.config.dir_download,   input);
+  strcpy(ref->gnet.settings.dir_download, input);
+
+  // Complete directory
+
+  choicesInput(file, "DirectoryComplete", input);
+
+  if (Filing_GetObjType(input) == filing_NOTFOUND ||
+      Filing_GetObjType(input) == filing_FILE)
+  {
+    choicesError("The directory set for complete, downloaded files " \
+                 "(DirectoryComplete) is not presently set to a valid " \
+                 "directory");
+  }
+
+  if (ref->gnet.config.dir_complete == 0)
+  {
+    free(ref->gnet.config.dir_complete);
+    free(ref->gnet.settings.dir_complete);
+  }
+
+  ref->gnet.config.dir_complete   = malloc(strlen(input) + 1);
+  ref->gnet.settings.dir_complete = malloc(strlen(input) + 1);
+
+  strcpy(ref->gnet.config.dir_complete,   input);
+  strcpy(ref->gnet.settings.dir_complete, input);
+
+  // Directories for uploads
+
+  #ifdef ENABLE_FILESTORE
+
+  while (uploads < FILESTORE_DIR_DEFAULT)
+  {
+    // The = means 'do not return an error if it's not found'
+
+    choicesInput(file, "=DirUpload", input);
+
+    // If no input...
+
+    if (input[0] == 0)
+      break;
+
+    if (Filing_GetObjType(input) == filing_NOTFOUND ||
+        Filing_GetObjType(input) == filing_FILE)
+    {
+      errorReport(0, "Invalid DirUpload directory found in Choices " \
+                        "file (%s) - ignoring", input);
+    }
+    else
+    {
+      // Valid directory
+
+      // Check that we haven't looped to the first DirUpload: entry again
+
+      if (uploads != 0 &&
+          strcmp(input, ref->gnet.config.dir_shared[0].location) == 0)
+      {
+        // The same
+
+        break;
+      }
+
+      ref->gnet.config.dir_shared[uploads].location =
+        malloc(strlen(input) + 1);
+      ref->gnet.settings.dir_shared[uploads].location =
+        malloc(strlen(input) + 1);
+
+      strcpy(ref->gnet.config.dir_shared[uploads].location, input);
+      strcpy(ref->gnet.settings.dir_shared[uploads].location, input);
+
+      uploads++;
+    }
+  }
+  if (uploads >= FILESTORE_DIR_DEFAULT)
+  {
+    errorReport(0, "Only %d upload directory are allowed maximum - " \
+                      "ignoring others", FILESTORE_DIR_DEFAULT);
+  }
+
+  ref->gnet.settings.dirs = uploads++;
+
+  #endif
+
+  // Max downloads
+
+  choicesInput(file, "MaxDownloads", input);
+
+  ref->gnet.config.dl_max =
+  ref->gnet.settings.dl_max = atoi(input);
+
+  // Max downloads from a single host
+
+  choicesInput(file, "MaxSingleHost", input);
+
+  ref->gnet.config.dl_maxsingle =
+  ref->gnet.settings.dl_maxsingle = atoi(input);
+
+  #ifdef ENABLE_FILESTORE
+
+    // Max uploads
+
+    choicesInput(file, "MaxUploads", input);
+
+    ref->gnet.config.ul_max =
+    ref->gnet.settings.ul_max = atoi(input);
+
+    // Max uploads to a single host
+
+    choicesInput(file, "MaxUploadsSingleHost", input);
+
+    ref->gnet.config.ul_maxsingle =
+    ref->gnet.settings.ul_maxsingle = atoi(input);
+
+    // Reported connection speed
+
+    choicesInput(file, "ReportedSpeed", input);
+
+    ref->gnet.config.speed =
+    ref->gnet.settings.speed = atoi(input);
+
+  #endif
+
+  // Other, presently non-configurable variables
+
+  ref->gnet.config.retry_eof =
+  ref->gnet.settings.retry_eof = 60000;
+
+  ref->gnet.config.retry_manual =
+  ref->gnet.settings.retry_manual = 60000;
+
+  ref->gnet.config.retry_503 =
+  ref->gnet.settings.retry_503 = 60000;
+
+  ref->gnet.config.retry_error =
+  ref->gnet.settings.retry_error = 600000;
+
+  // Close the file
+
+  fclose(file);
+}
+
+void showConfig(void)
+{
+  // Loads up the current configuration
+
+  errorReport(0, "In order for a change of settings to take " \
+               "effect, you must save this configuration file and " \
+               "reload CocoGnut");
+
+  E(OS_CLI("Filer_Run <Choices$Write>.CocoGnut.Choices"));
+}
+
+void setupIconEntries(void)
+{
+  #ifndef ENABLE_PRO
+    char tempstring[5];
+
+    // Min and Max Gnets icons
+
+    sprintf(tempstring, "%d", ref->gnet.settings.gnet_min);
+    Icon_SetText(ref->win.main, ICON_GNET_MIN_WRITE, tempstring);
+
+    sprintf(tempstring, "%d", ref->gnet.settings.gnet_max);
+    Icon_SetText(ref->win.main, ICON_GNET_MAX_WRITE, tempstring);
+  #endif
+
+  switch (clientMode())
+  {
+    case LEAF:
+      gnetUltraValue(ref->gnet.settings.ultrapeers_aim);
+      break;
+
+    case LEGACY:
+      gnetMinValue(ref->gnet.settings.gnet_min);
+      gnetMaxValue(ref->gnet.settings.gnet_max);
+      break;
+  }
+
+  // Brief status icons
+
+  updateStatusIcons(GNETS);
+  updateStatusIcons(DOWNLOADS);
+  updateStatusIcons(UPLOADS);
+}

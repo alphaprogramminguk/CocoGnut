@@ -1,0 +1,156 @@
+// Background file operations, eg. FilerAction, SHA1 checking
+
+#include "cocognut.h"
+#include "bg_file.h"
+
+#include "setup.h"
+
+                          /////////////////////////
+                          // FilerAction Copying //
+                          /////////////////////////
+
+static char *fullPath(const char *name)
+{
+  // Filer_Action does not understand names such as <CocoGnut$Dir>.^.Complete
+  // Returns malloc'd memory, or NULL if it could not be done
+
+  int  size, spare = 0;
+  char *path;
+
+  // Without a buffer, this gives minus the length
+
+  if (Filing_CanonicalisePath(name, NULL, 0, &spare) != NULL)
+    return NULL;
+
+  size = 1 - spare;
+  path = malloc(size);
+
+  if (path != NULL &&
+      Filing_CanonicalisePath(name, path, size, &spare) != NULL)
+  {
+    free(path);
+    path = NULL;
+  }
+
+  return path;
+}
+
+int filerActionMove(char *filename)
+{
+  // Moves a file from the download directory to the complete one. Returns
+  // FALSE if it stays where it is
+
+  char from[1024], to[1024], other[1024], leaf[256];
+  int  i, base;
+
+  snprintf(from, sizeof(from), "%s.%s", ref->gnet.settings.dir_download,
+           filename);
+  snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete,
+           filename);
+
+  // Anybody can offer a file with the name of something we have, so never
+  // replace that. Song/mp3 becomes Song-2/mp3
+
+  base = strrchr(filename, '/') != NULL ? strrchr(filename, '/') - filename
+                                        : strlen(filename);
+
+  for (i = 2; Filing_GetObjType(to) != filing_NOTFOUND; i++)
+  {
+    if (i == 100)
+      return FALSE;
+
+    snprintf(leaf, sizeof(leaf), "%.*s-%d%s", base, filename, i,
+             filename + base);
+    snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete, leaf);
+  }
+
+  if (i > 2)
+  {
+    // Filer_Action cannot change the name while it moves the file
+
+    snprintf(other, sizeof(other), "%s.%s", ref->gnet.settings.dir_download,
+             leaf);
+
+    if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, from, other) != NULL)
+      return FALSE;
+
+    strcpy(from, other);
+    filename = leaf;
+  }
+
+  // Renaming (OS_FSControl 25) is all that is needed if they are on the same
+  // disc. It fails if they are not, and Filer_Action deals with that
+
+  if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, from, to) == NULL)
+    return TRUE;
+
+  // shortcut: one move at a time, so a second file that finishes before
+  // Filer_Action has started stays in the download directory
+
+  if (ref->gui.filerAction.searching)
+    return FALSE;
+
+  ref->gui.filerAction.directory    = fullPath(ref->gnet.settings.dir_download);
+  ref->gui.filerAction.directory_to = fullPath(ref->gnet.settings.dir_complete);
+  ref->gui.filerAction.selection    = strdup(filename);
+
+  if (ref->gui.filerAction.directory == NULL ||
+      ref->gui.filerAction.directory_to == NULL ||
+      ref->gui.filerAction.selection == NULL)
+  {
+    free(ref->gui.filerAction.directory);
+    free(ref->gui.filerAction.directory_to);
+    free(ref->gui.filerAction.selection);
+    return FALSE;
+  }
+
+  Wimp_StartTask("Filer_Action");
+
+  // Copy operation
+
+  ref->gui.filerAction.operation = 1;
+  ref->gui.filerAction.options   = 1;
+
+  ref->gui.filerAction.searching = TRUE;
+  return TRUE;
+}
+
+void filerActionReply(event_pollblock *event)
+{
+  // Reply from a Filer Action window opening - send it information on
+  // what to do :-)
+
+  task_handle taskhandle;
+
+  // If we're not searching for a FilerAction task then return
+
+  if (!ref->gui.filerAction.searching)
+    return;
+
+  taskhandle = event->data.message.header.sender;
+
+  // Maybe record task handle in download stuct?
+
+  // Send messages to FilerAction task (done via FilerSWIs module)
+
+  E(SWI(2, 0, FilerAction_SendSelectedDirectory, taskhandle,
+        ref->gui.filerAction.directory));
+
+  E(SWI(2, 0, FilerAction_SendSelectedFile, taskhandle,
+        ref->gui.filerAction.selection));
+
+  E(SWI(5, 0, FilerAction_SendStartOperation, taskhandle,
+        ref->gui.filerAction.operation, ref->gui.filerAction.options,
+        ref->gui.filerAction.directory_to,
+        strlen(ref->gui.filerAction.directory_to) + 1));
+
+  free(ref->gui.filerAction.directory);
+  free(ref->gui.filerAction.directory_to);
+  free(ref->gui.filerAction.selection);
+
+  ref->gui.filerAction.searching = FALSE;
+}
+
+                           ///////////////////////
+                           // SHA1 File Hashing //
+                           ///////////////////////

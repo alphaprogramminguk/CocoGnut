@@ -1,0 +1,5 @@
+extern void queryQueueUpdateNextTime(int num);
+extern void queryQueueCheck(int num);
+extern void queryQueueAdd(int searchnum);
+extern void queryQueueNewConnection(int connection);
+extern void queryQueueSearchRemoved(int searchnum);

@@ -1,0 +1,10 @@
+#define QRP_INFINITY 2
+
+extern int qrpTableSize(void);
+extern int qrpHash(char *string, char bits);
+extern int qrpInsert(int hash);
+extern int qrpCreateZLib(void);
+extern int qrpBuildTable(int bits);
+extern int qrpCreateTable(void);
+extern void setupQRP(void);
+extern int qrpGetPatch(int connection, char **qrpTable);

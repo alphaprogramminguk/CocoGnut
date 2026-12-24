@@ -1,0 +1,153 @@
+// CocoGnut donation functions
+
+#include <time.h>
+
+#include "cocognut.h"
+#include "donate.h"
+#include "gui_main.h"
+
+/**
+ * Opens up the donation window if required
+ */
+void donateCheckWindow(void)
+{
+  switch (ref->gnet.settings.donate)
+  {
+    case DONATE_QUIET:
+    case DONATE_ALREADY:
+      // Don't do anything
+      break;
+
+    case DONATE_UNSET:
+      // Add two weeks to the time
+      ref->gnet.settings.donate = time(NULL) + 60 * 60 * 24 * 14;
+      donateRewriteChoices();
+      break;
+
+    default:
+      // A real time
+      if (ref->gnet.settings.donate <= time(NULL))
+        Window_Show(ref->win.donate, open_CENTERED);
+      break;
+  }
+}
+
+/**
+ * The OK button has been pressed in the donate window
+ */
+void donateOKPressed(void)
+{
+  if (Icon_GetSelect(ref->win.donate, 2))
+  {
+    // I would like to donate now!
+
+    sendURL("http://www.alpha-programming.co.uk/software/cocognut/");
+    ref->gnet.settings.donate = time(NULL) + 60 * 60 * 24 * 14;
+    donateRewriteChoices();
+    Window_Hide(ref->win.donate);
+
+    errorReport(0, "Please visit http://www.alpha-programming.co.uk/" \
+                   "software/cocognut/ to make your donation. Thank " \
+                   "you very much! :-)");
+  }
+  else if (Icon_GetSelect(ref->win.donate, 3))
+  {
+    // I would like some more time - add two more weeks.
+
+    ref->gnet.settings.donate = time(NULL) + 60 * 60 * 24 * 14;
+    donateRewriteChoices();
+    Window_Hide(ref->win.donate);
+  }
+  else if (Icon_GetSelect(ref->win.donate, 4))
+  {
+    // Sorry, but I don't want to donate.
+
+    ref->gnet.settings.donate = DONATE_QUIET;
+    donateRewriteChoices();
+    Window_Hide(ref->win.donate);
+  }
+  else if (Icon_GetSelect(ref->win.donate, 5))
+  {
+    // I have donated already.
+
+    ref->gnet.settings.donate = DONATE_ALREADY;
+    donateRewriteChoices();
+    Window_Hide(ref->win.donate);
+  }
+  else
+  {
+    // No icons selected
+
+    errorReport(0, "Please select one of the choices before proceeding");
+  }
+}
+
+/**
+ * Rewrite the choices file with new donate information
+ */
+void donateRewriteChoices(void)
+{
+  char input[256];
+  FILE *file, *fileNew;
+  struct tm *timeStruct;
+
+  file    = fopen("<Choices$Write>.CocoGnut.Choices",    "r+");
+  fileNew = fopen("<Choices$Write>.CocoGnut.ChoicesNew", "w");
+
+  if (file == NULL)
+  {
+    debug(DEBUG_GUI, DEBUG_WARNING,
+          "donateRewriteChoices: Could not open Choices file for reading");
+    return;
+  }
+  else if (fileNew == NULL)
+  {
+    debug(DEBUG_GUI, DEBUG_WARNING,
+          "donateRewriteChoices: Could not open Choices file for writing");
+    return;
+  }
+
+  while (!feof(file))
+  {
+    if (fgets(input, 255, file) == NULL)
+      break;
+    else
+    {
+      if (strncmp(input, "Donate=", 7) == 0)
+      {
+        switch (ref->gnet.settings.donate)
+        {
+          case DONATE_QUIET:
+          case DONATE_ALREADY:
+            fprintf(fileNew, "Donate=%d\n", (int)ref->gnet.settings.donate);
+            break;
+
+          default:
+            timeStruct = localtime(&ref->gnet.settings.donate);
+
+            fprintf(fileNew, "Donate=%d %d %d %d %d %d %d\n",
+              timeStruct->tm_sec,  timeStruct->tm_min,
+              timeStruct->tm_hour, timeStruct->tm_mday,
+              timeStruct->tm_mon,  timeStruct->tm_year,
+              timeStruct->tm_isdst);
+            break;
+
+            free(timeStruct);
+        }
+      }
+      else
+      {
+        // Just copy the line across
+
+        fputs(input, fileNew);
+      }
+    }
+  }
+
+  fclose(file);
+  fclose(fileNew);
+
+  File_Delete("<Choices$Write>.CocoGnut.Choices");
+  File_Copy("<Choices$Write>.CocoGnut.ChoicesNew",
+            "<Choices$Write>.CocoGnut.Choices", 1 << 7);
+}

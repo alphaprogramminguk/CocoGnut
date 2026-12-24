@@ -1,0 +1,332 @@
+// Conversion between UTF-8 and the alphabet of this machine. See h.charset
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "charset.h"
+
+static unsigned int alphabet[256];
+static enum {LATIN1, TABLE, UTF8} mode = LATIN1;
+
+void charsetSetAlphabet(const unsigned int ucs[256])
+{
+  if (ucs == NULL)
+    mode = UTF8;
+  else
+  {
+    memcpy(alphabet, ucs, sizeof(alphabet));
+    mode = TABLE;
+  }
+}
+
+static int decode(const unsigned char *in, unsigned int *character)
+{
+  // Returns the length of the character, or 0 if this is not valid UTF-8
+
+  static const unsigned int lowest[] = {0, 0, 0x80, 0x800, 0x10000};
+  int          i, length;
+  unsigned int value;
+
+  if (in[0] < 0x80)
+  {
+    *character = in[0];
+    return 1;
+  }
+
+  if (in[0] >= 0xC0 && in[0] < 0xE0)
+    length = 2;
+  else if (in[0] >= 0xE0 && in[0] < 0xF0)
+    length = 3;
+  else if (in[0] >= 0xF0 && in[0] < 0xF8)
+    length = 4;
+  else
+    return 0;
+
+  value = in[0] & (0x7F >> length);
+
+  for (i = 1; i < length; i++)
+  {
+    // This also stops at the NUL
+
+    if ((in[i] & 0xC0) != 0x80)
+      return 0;
+
+    value = value << 6 | (in[i] & 0x3F);
+  }
+
+  if (value < lowest[length] || value > 0x10FFFF ||
+      (value >= 0xD800 && value < 0xE000))
+    return 0;
+
+  *character = value;
+  return length;
+}
+
+static int valid(const char *text)
+{
+  const unsigned char *in = (const unsigned char *)text;
+  unsigned int        character;
+  int                 length;
+
+  while (*in != 0)
+  {
+    length = decode(in, &character);
+
+    if (length == 0)
+      return 0;
+
+    in += length;
+  }
+
+  return 1;
+}
+
+static unsigned int next(const unsigned char **in, int isUTF8)
+{
+  unsigned int character = **in;
+
+  *in += isUTF8 ? decode(*in, &character) : 1;
+  return character;
+}
+
+static int localLength(const char *local)
+{
+  unsigned int character;
+  int          length = 0;
+
+  if (mode == UTF8)
+    length = decode((const unsigned char *)local, &character);
+
+  return length > 0 ? length : 1;
+}
+
+static char *encode(char *out, unsigned int character)
+{
+  if (character < 0x80)
+    *out++ = character;
+  else if (character < 0x800)
+  {
+    *out++ = 0xC0 | character >> 6;
+    *out++ = 0x80 | (character & 0x3F);
+  }
+  else if (character < 0x10000)
+  {
+    *out++ = 0xE0 | character >> 12;
+    *out++ = 0x80 | (character >> 6 & 0x3F);
+    *out++ = 0x80 | (character & 0x3F);
+  }
+  else
+  {
+    *out++ = 0xF0 | character >> 18;
+    *out++ = 0x80 | (character >> 12 & 0x3F);
+    *out++ = 0x80 | (character >> 6 & 0x3F);
+    *out++ = 0x80 | (character & 0x3F);
+  }
+
+  return out;
+}
+
+static int isAccent(unsigned int character)
+{
+  // An accent for the character before it. Some systems write e-acute so
+
+  return character >= 0x300 && character < 0x370;
+}
+
+static int localCharacter(unsigned int character)
+{
+  // Returns -1 if the alphabet does not have it
+
+  int i;
+
+  if (character < 0x80)
+    return character;
+
+  if (mode == LATIN1)
+    return character >= 0xA0 && character < 0x100 ? (int)character : -1;
+
+  for (i = 0x80; i < 0x100; i++)
+  {
+    if (alphabet[i] == character)
+      return i;
+  }
+
+  return -1;
+}
+
+static char *allocate(const char *text)
+{
+  // No character here takes more than three times its space
+
+  return malloc(strlen(text) * 3 + 1);
+}
+
+char *charsetToLocal(const char *utf8, int *lost)
+{
+  const unsigned char *in = (const unsigned char *)utf8;
+  char                *start = allocate(utf8), *out = start;
+  int                 isUTF8 = valid(utf8), local, missing = 0;
+  unsigned int        character;
+
+  if (start == NULL)
+    return NULL;
+
+  while (*in != 0)
+  {
+    character = next(&in, isUTF8);
+
+    if (mode == UTF8)
+    {
+      out = encode(out, character);
+      continue;
+    }
+
+    local = localCharacter(character);
+
+    if (local >= 0)
+      *out++ = local;
+    else if (!isAccent(character))
+    {
+      *out++ = '_';
+      missing++;
+    }
+  }
+
+  *out = 0;
+
+  if (lost != NULL)
+    *lost = missing;
+
+  return start;
+}
+
+char *charsetToFont(const char *utf8, int (*has)(unsigned int))
+{
+  const unsigned char *in = (const unsigned char *)utf8;
+  char                *start = allocate(utf8), *out = start;
+  int                 isUTF8 = valid(utf8);
+  unsigned int        character;
+
+  if (start == NULL)
+    return NULL;
+
+  while (*in != 0)
+  {
+    character = next(&in, isUTF8);
+
+    if (has(character))
+      out = encode(out, character);
+    else if (!isAccent(character))
+      *out++ = '_';
+  }
+
+  *out = 0;
+  return start;
+}
+
+char *charsetToUTF8(const char *local)
+{
+  const unsigned char *in = (const unsigned char *)local;
+  char                *start = allocate(local), *out = start;
+  int                 isUTF8 = mode == UTF8 && valid(local);
+  unsigned int        character;
+
+  if (start == NULL)
+    return NULL;
+
+  while (*in != 0)
+  {
+    character = next(&in, isUTF8);
+
+    if (mode == TABLE && character >= 0x80)
+      character = alphabet[character];
+
+    // Undefined characters are -1 in the table
+
+    out = encode(out, character > 0xFFFF && !isUTF8 ? '_' : character);
+  }
+
+  *out = 0;
+  return start;
+}
+
+static unsigned int fold(unsigned int character)
+{
+  // shortcut: only Western European letters, add the others when the hits of
+  // machines with other alphabets matter
+
+  static const char letters[] = "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0";
+
+  if (character < 0x20 || character == 0x7F || character == 0xA0)
+    return ' ';
+
+  if (character >= 'A' && character <= 'Z')
+    return character + 'a' - 'A';
+
+  if (character < 0xC0 || character > 0xFF || character == 0xD7 ||
+      character == 0xDF || character == 0xF7)
+    return character;
+
+  if (character == 0xFF)
+    return 'y';
+
+  return letters[character & 31] ? letters[character & 31]
+                                 : character | 0x20;
+}
+
+char *charsetFold(const char *utf8)
+{
+  const unsigned char *in = (const unsigned char *)utf8;
+  char                *start = allocate(utf8), *out = start;
+  int                 isUTF8 = valid(utf8);
+  unsigned int        character;
+
+  if (start == NULL)
+    return NULL;
+
+  while (*in != 0)
+  {
+    character = next(&in, isUTF8);
+
+    if (!isAccent(character))
+      out = encode(out, fold(character));
+  }
+
+  *out = 0;
+  return start;
+}
+
+void convertFilenameROS(const char *input, char *output, int toriscos)
+{
+  int length;
+
+  for (; *input != 0; input += length)
+  {
+    length = localLength(input);
+
+    if (length == 2 && !toriscos && memcmp(input, "\xC2\xA0", 2) == 0)
+      *output++ = ' ';
+    else if (length > 1)
+    {
+      // A byte of these could look like a character below
+
+      memcpy(output, input, length);
+      output += length;
+    }
+    else if (*input == '.')
+      *output++ = '/';
+    else if (!toriscos)
+      *output++ = *input == '/' ? '.' : *input == 0xA0 ? ' ' : *input;
+    else if (*input == ' ')
+    {
+      if (localLength("\xC2\xA0") == 2) // Is our alphabet UTF-8?
+        *output++ = 0xC2;
+
+      *output++ = 0xA0;
+    }
+    else
+      *output++ = strchr("\"$%^&*#/:@<>|\\\x7F", *input) ? '_' : *input;
+  }
+
+  *output = 0;
+}

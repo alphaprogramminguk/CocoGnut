@@ -1,0 +1,16 @@
+extern void incrementSent(struct gnet *slot);
+extern struct gnet_id header(void);
+extern void errorCodeToString(int errorcode, char *string);
+extern void receivedPing(int num, const struct wireHeader *ping);
+extern void receivedPong(int num, struct wireReader *body);
+extern void receivedBye(int num, struct wireReader *body);
+extern void receivedQuery(int num, const struct wireHeader *head,
+                          struct wireReader *body);
+extern void receivedQueryHit(int num, const struct wireHeader *head,
+                             struct wireReader *body);
+extern void receivedPush(int num, struct wireReader *body);
+extern void sendPing(int num, int ttl);
+extern void sendMyPong(int num, const struct wireHeader *ping);
+extern void sendQuery(int num, int connection);
+extern void sendPush(int num);
+extern void sendQRPTable(int num);

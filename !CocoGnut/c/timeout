@@ -1,0 +1,378 @@
+// CocoGnut timeout functions
+
+#include "cocognut.h"
+#include "timeout.h"
+
+#include "gui_main.h"
+#include "gui_list.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "gnet_route.h"
+#include "transfer.h"
+#include "upload.h"
+
+void timeoutSet(int type, int num, int delay)
+{
+  // Set the timeout value for this connection
+
+  int timeout;
+
+  timeout = Time_Monotonic() + delay;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      ref->gnet.array[num].timeout    = timeout;
+      break;
+
+    case ICON_DOWNLOADS:
+      ref->gnet.download[num].timeout = timeout;
+      break;
+
+    case ICON_UPLOADS:
+      ref->gnet.upload[num].timeout   = timeout;
+      break;
+
+    default:
+      errorReport(0, "Invalid timeout type (1)");
+      break;
+  }
+}
+
+void timeoutReset(int type, int num)
+{
+  // Resets the timeout (eg. data has been received)
+
+  struct gnet     *slot     = NULL;
+  struct upload   *upload   = NULL;
+  struct download *download = NULL;
+
+  int    status;
+  int    binary;
+
+  // Sort out variables
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      slot   = &ref->gnet.array[num];
+      status = slot->status;
+      binary = slot->binary;
+      break;
+
+    case ICON_DOWNLOADS:
+      download = &ref->gnet.download[num];
+      status   = download->status;
+      binary   = download->binary;
+      break;
+
+    case ICON_UPLOADS:
+      upload = &ref->gnet.upload[num];
+      status = upload->status;
+      binary = upload->binary;
+      break;
+
+    default:
+      errorReport(0, "Invalid timeoutReset");
+      return;
+      break;
+  }
+
+  // Ones which work on all of them
+
+  if (status == STATUS_DYING)
+  {
+    // Timeout to clear connection
+
+    timeoutSet(type, num, 500);
+    return;
+  }
+
+  if (status == STATUS_CONNECTED)
+  {
+    // Timeout when connected
+
+    switch (binary)
+    {
+      case BINARY_INIT: // Headers
+      case BINARY_OK:   // Headers, OK part
+      case BINARY_BYE:
+      case BINARY_REPLY:
+        timeoutSet(type, num, TIMEOUT_HEADERS);
+        break;
+
+      case BINARY_YES: // Binary mode
+        if (type == ICON_GNUTELLANET)
+        {
+          timeoutSet(type, num, TIMEOUT_BINARY);
+          slot->timeout_ping = 0;
+        }
+        else
+          timeoutSet(type, num, TIMEOUT_TRANS_DATA);
+
+        break;
+    }
+
+    return;
+  }
+
+  // Ones which depend on the type
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      switch (status)
+      {
+        case STATUS_RESERVED:
+          // Initial timeout, eg. for connecting
+
+          switch (slot->type)
+          {
+            case GNET_GWEBCACHE:
+              timeoutSet(type, num, TIMEOUT_GWEB_CONNECT);
+              break;
+
+            case GNET_OUTGOING:
+              timeoutSet(type, num, TIMEOUT_CONNECT);
+              break;
+
+            default:
+              errorReport(0, "Invalid timeout type (5)");
+              break;
+          }
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (6)");
+          break;
+      }
+      break;
+
+    case ICON_UPLOADS:
+      switch (status)
+      {
+        case STATUS_RESERVED:
+          timeoutSet(type, num, TIMEOUT_TRANS_CONNECT);
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (7)");
+          break;
+      }
+      break;
+
+    case ICON_DOWNLOADS:
+      switch (status)
+      {
+        case STATUS_RESERVED:
+        case STATUS_CONNECTING:
+          timeoutSet(type, num, TIMEOUT_TRANS_CONNECT);
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (8)");
+          break;
+      }
+      break;
+
+    default:
+      errorReport(0, "Invalid timeout type (4)");
+      break;
+  }
+}
+
+int timeoutCheck(int type, int num)
+{
+  // See whether a connection should timeout, or perform actions on
+  // it
+
+  int             time;
+  struct gnet     *slot;
+  struct upload   *upload;
+  struct download *download;
+
+  time = Time_Monotonic();
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      // What kind of timeout check do we require?
+
+      slot = &ref->gnet.array[num];
+
+      switch (slot->status)
+      {
+        case STATUS_RESERVED:
+          // Nothing
+          break;
+
+        case STATUS_RESOLVING:
+        case STATUS_CONNECTING: // Timeout when trying to connect
+
+          if (slot->timeout <= time)
+          {
+            removeTry(slot->ip, slot->port);
+            closeConnection(num, "Timeout");
+
+            return 1;
+          }
+
+          break;
+
+        case STATUS_CONNECTED: // Connected, but are we in header or
+                               // binary mode?
+
+          switch (slot->binary)
+          {
+            case BINARY_INIT:
+            case BINARY_OK:
+            case BINARY_BYE:
+            case BINARY_REPLY:
+              if (slot->timeout <= time)
+              {
+                removeTry(slot->ip, slot->port);
+                closeConnection(num, "Header timeout");
+              }
+              break;
+
+            case BINARY_YES:
+              if (slot->timeout <= time)
+              {
+                // Send a ping, and if this fails, disconnect
+
+                if (!slot->timeout_ping)
+                {
+                  slot->timeout_ping = 1;
+
+                  // Send a probe ping
+                  sendPing(num, 1);
+
+                  timeoutSet(ICON_GNUTELLANET, num, TIMEOUT_PINGSENT);
+
+                  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+                        "Sending probe ping on %d (inactivity)\n", num);
+                }
+                else
+                {
+                  closeConnection(num, "Ping timeout");
+                  slot->timeout_ping = 1;
+                }
+              }
+              break;
+          }
+          break;
+
+        case STATUS_DYING: // Clear this connection
+          if (time >= slot->timeout)
+          {
+            GUIlistRemoveRow(num, ICON_GNUTELLANET);
+
+            if (ref->win.viewing == ICON_GNUTELLANET)
+            {
+              checkWindowHeight(ref->win.gnet,
+                                40 * (ref->gnet.current + 1));
+            }
+
+            streamFree(&slot->stream);
+            slot->status = STATUS_DOINGSODALL;
+          }
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (3)");
+      }
+      break;
+
+    case ICON_UPLOADS:
+      // What kind of timeout check do we require?
+
+      upload = &ref->gnet.upload[num];
+
+      switch (upload->status)
+      {
+        case STATUS_CONNECTING:
+          // Let this connection run its course (will timeout
+          // automatically)
+          break;
+
+        case STATUS_CONNECTED:
+          if (time >= upload->timeout)
+          {
+            // Been unable to send data for a long time, must disconnect
+
+            transferCloseConnection(num, "Data timeout", TRUE,
+                                    ICON_UPLOADS);
+          }
+          break;
+
+        case STATUS_STOPPED:
+        case STATUS_COMPLETED:
+          // Nothing to be done here
+          break;
+
+        case STATUS_DYING:
+          if (time >= upload->timeout)
+            clearUpload(num);
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (9)");
+      }
+      break;
+
+    case ICON_DOWNLOADS:
+      // What kind of timeout check do we require?
+
+      download = &ref->gnet.download[num];
+
+      switch (download->status)
+      {
+        case STATUS_CONNECTING:
+          // Let this connection run its course (will timeout
+          // automatically)
+          break;
+
+        case STATUS_CONNECTED:
+          if (time >= download->timeout)
+          {
+            // Had no data for a long time, must disconnect
+
+            transferCloseConnection(num, "Data timeout", TRUE,
+                                    ICON_DOWNLOADS);
+          }
+          break;
+
+        case STATUS_RESERVED:
+        case STATUS_STOPPED:
+        case STATUS_COMPLETED:
+        case STATUS_CHECKING:
+          // Nothing to be done
+          break;
+
+        case STATUS_DYING:
+          // Should never reach this state - but it does. This isn't
+          // good. We just return.
+          break;
+
+        case STATUS_PUSHSENT:
+          if (time >= download->timeout)
+          {
+            // The push was lost, or could not get through to us
+
+            transferCloseConnection(num, "Push timeout", TRUE,
+                                    ICON_DOWNLOADS);
+          }
+          break;
+
+        default:
+          errorReport(0, "Invalid timeout type (10, %d)", download->status);
+      }
+      break;
+
+    default:
+      errorReport(0, "Invalid timeout type (2)");
+      break;
+  }
+
+  return 0;
+}

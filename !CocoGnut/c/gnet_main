@@ -1,0 +1,658 @@
+// Gnutellanet connection handling
+
+#include "cocognut.h"
+#include "gnet_main.h"
+
+#include "gui_main.h"
+#include "connection_lib.h"
+#include "gnet_hostcache.h"
+#include "gnet_con_init.h"
+#include "queryqueue.h"
+#include "gnet_route.h"
+#include "poll_handler.h"
+#include "gwebcache.h"
+#include "timeout.h"
+#include "vendor.h"
+
+// So one busy connection cannot stop the desktop. A little compressed data
+// can be a great many messages, so there is a time limit (cs) as well
+
+#define READS_PER_POLL 8
+#define TIME_PER_POLL  3
+
+static int stillConnected(int num)
+{
+  return ref->gnet.array[num].status == STATUS_CONNECTED;
+}
+
+static void lostConnection(int num)
+{
+  char reason[65];
+
+  snprintf(reason, sizeof(reason), "Connection closed (%s)",
+           socketGetError());
+  closeConnection(num, reason);
+}
+
+static void pollMessages(int num)
+{
+  // Reads and deals with Gnutella messages
+
+  int                 length, i, start;
+  const unsigned char *message;
+  struct gnet         *slot;
+
+  slot  = &ref->gnet.array[num];
+  start = Time_Monotonic();
+
+  for (i = 0; ; i++)
+  {
+    // There may be some left from last time
+
+    while ((length = streamNext(&slot->stream, &message)) > 0)
+    {
+      decodeDescriptor(num, message, length);
+
+      // Dealing with the message may have closed the connection
+
+      if (!stillConnected(num) || slot->close_now[0] != 0)
+        return;
+
+      if (Time_Monotonic() - start >= TIME_PER_POLL)
+      {
+        updateSentReceived(num);
+        return;
+      }
+    }
+
+    if (length < 0)
+    {
+      closeConnection(num, "Lost Sync");
+      return;
+    }
+
+    if (i > 0)
+      updateSentReceived(num);
+
+    if (i == READS_PER_POLL)
+      return;
+
+    length = socketReadData(slot->socket, slot->readBuf,
+                            sizeof(slot->readBuf));
+
+    if (length < 0)
+    {
+      lostConnection(num);
+      return;
+    }
+
+    if (length == 0)
+    {
+      // Either there is nothing at the moment, or there never will be
+
+      if (i == 0 && socketClosed(slot->socket) > 0)
+        closeConnection(num, "Connection closed");
+
+      return;
+    }
+
+    timeoutReset(ICON_GNUTELLANET, num);
+    streamFeed(&slot->stream, slot->readBuf, length);
+  }
+}
+
+static void pollLine(int num)
+{
+  // Reads and deals with a line of the headers, or from a GWebCache
+
+  int         length, bufStatus, socket;
+  static char buf[MAX_LINE];
+
+  socket = ref->gnet.array[num].socket;
+
+  // The '1' means that LF is the terminator. The length includes a NUL, and
+  // any CR is still there
+
+  if (socketReadLine(socket, buf, sizeof(buf), 1, &bufStatus, &length) < 0)
+  {
+    lostConnection(num);
+    return;
+  }
+
+  if (bufStatus == 0)
+  {
+    if (length != 0)
+      closeConnection(num, "Line too long");
+    else if (socketClosed(socket) > 0)
+      closeConnection(num, "Connection closed");
+
+    return;
+  }
+
+  // The timeout is for all of the headers, not for each line, or a slow peer
+  // could keep its place for hours
+
+  length = strlen(buf);
+
+  if (length > 0 && buf[length - 1] == 13)
+    buf[length - 1] = 0;
+
+  decodeLine(num, buf);
+}
+
+void connectionPoll(int num)
+{
+  struct gnet *slot;
+
+  slot = &ref->gnet.array[num];
+
+  if (slot->close_now[0] == 0)
+  {
+    if (slot->binary == BINARY_YES && slot->type != GNET_GWEBCACHE)
+      pollMessages(num);
+    else
+      pollLine(num);
+  }
+
+  // The above may have closed the connection, or moved it to the uploads or
+  // downloads
+
+  if (!stillConnected(num))
+    return;
+
+  // Check whether we need to send any more queries
+
+  queryQueueCheck(num);
+  sendQueued(num);
+
+  // Close the connection if we were told to do so
+
+  if (slot->close_now[0] != 0)
+    closeConnection(num, slot->close_now);
+}
+
+void checkMinimumConnections(void)
+{
+  // Check that we have the required minimum number of connections. We try
+  // to connect to lots of Ultrapeers simultaneously, as opposed to just
+  // trying to connect to the required amount, as many are full or gone
+
+  int        need;
+  static int busy = FALSE;
+
+  // A connection that fails at once ends up here again
+
+  if (busy)
+    return;
+
+  busy = TRUE;
+
+  if (ref->gnet.connected_ultrapeer < ref->gnet.settings.ultrapeers_aim)
+    need = ref->gnet.settings.ultrapeers_try - ref->gnet.trying;
+  else
+    need = 0;
+
+  // newTry fails if there are no more hosts to try, or no more room
+
+  while (need > 0 && newTry() >= 0)
+    need--;
+
+  busy = FALSE;
+}
+
+void closeConnection(int num, char reason[])
+{
+  struct gnet *slot;
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+         "Closing connection %d (%s)\n", num, reason);
+
+  slot = &ref->gnet.array[num];
+
+  // We will only forget the handle under certain conditions
+
+  switch (slot->status)
+  {
+    case STATUS_DYING:
+      return;
+
+    case STATUS_RESOLVING:
+    case STATUS_CONNECTING:
+    case STATUS_CONNECTED:
+      closeSocket(slot->socket);
+      break;
+  }
+
+  setStatusText(num, reason);
+
+  // slot->stream may still be in use by whoever called us, so it is freed
+  // when the slot is
+
+  // Update status text
+
+  switch (slot->type)
+  {
+    case GNET_INCOMING:
+    case GNET_OUTGOING:
+      switch (slot->status)
+      {
+        case STATUS_CONNECTED:
+          ref->gnet.connected--;
+
+          if (slot->binary == BINARY_YES)
+          {
+            switch (slot->peerType)
+            {
+              case LEGACY:
+                ref->gnet.connected_legacy--;
+                break;
+
+              case ULTRAPEER:
+                ref->gnet.connected_ultrapeer--;
+                break;
+
+              case LEAF:
+                ref->gnet.connected_leaf--;
+                break;
+            }
+          }
+          break;
+
+        case STATUS_RESOLVING:
+        case STATUS_CONNECTING:
+          ref->gnet.trying--;
+          break;
+      }
+      break;
+
+    case GNET_GWEBCACHE:
+      ref->gnet.gweb_trying_try = FALSE;
+      free(slot->url);
+      slot->url = NULL;
+      break;
+  }
+
+  updateStatusIcons(GNETS);
+
+  slot->status  = STATUS_DYING;
+  timeoutReset(ICON_GNUTELLANET, num);
+
+  // pollEverySecond replaces this connection if necessary
+}
+
+void decodeDescriptor(int num, const unsigned char *message, int length)
+{
+  struct wireReader r;
+  struct wireHeader head;
+  struct gnet       *gnet;
+
+  gnet = &ref->gnet.array[num];
+
+  debug(DEBUG_GNET, DEBUG_DATA, "Received message (%d): ", num);
+  debugRaw(DEBUG_GNET, DEBUG_DATA, (char *)message, length);
+
+  // Each of these gets a reader for the payload, and must allow for it being
+  // shorter than it should be
+
+  wireReaderInit(&r, message, length);
+  wireReadHeader(&r, &head);
+
+  gnet->received++;
+
+  switch (head.type)
+  {
+    case DESCRIPTOR_PING:
+      receivedPing(num, &head);
+      break;
+
+    case DESCRIPTOR_PONG:
+      receivedPong(num, &r);
+      break;
+
+    case DESCRIPTOR_BYE:
+      receivedBye(num, &r);
+      break;
+
+    #ifdef ENABLE_VENDOR
+      case DESCRIPTOR_VENDOR:
+      case DESCRIPTOR_VENDORSTD:
+        vendorReceived(num, &r);
+        break;
+    #endif
+
+    case DESCRIPTOR_PUSH:
+      receivedPush(num, &r);
+      break;
+
+    case DESCRIPTOR_QUERY:
+      receivedQuery(num, &head, &r);
+      break;
+
+    case DESCRIPTOR_QUERYHIT:
+      receivedQueryHit(num, &head, &r);
+      break;
+
+    default:
+      debug(DEBUG_GNET, DEBUG_WARNING,
+            "Payload descriptor not recognised (%d)\n", head.type);
+      gnet->dropped++;
+      break;
+  }
+}
+
+int allowIncoming(void)
+{
+  return ref->gnet.connected_ultrapeer < ref->gnet.settings.ultrapeers_aim;
+}
+
+void decodeLine(int num, char line[])
+{
+  // Processes a line sent to a socket
+
+  struct gnet *gnet;
+  int         acceptable, waiting;
+
+  gnet    = &ref->gnet.array[num];
+  waiting = gnet->binary == BINARY_REPLY;
+
+  debug(DEBUG_GNET, DEBUG_DATAHEADER, "Line (%d): %s\n", num, line);
+
+  if (gnet->binary == BINARY_YES)
+  {
+    // The only connections that still have lines at this point
+
+    gwebNewData(num, line);
+    return;
+  }
+
+  processHeader(num, line, ICON_GNUTELLANET);
+
+  if (gnet->status != STATUS_CONNECTED || gnet->binary != BINARY_OK)
+    return;
+
+  // That was the end of the headers
+
+  if (gnet->type == GNET_GWEBCACHE)
+  {
+    gnetHandshakeSuccessful(num);
+    return;
+  }
+
+  // We only want to connect to Ultrapeers, as they do all of the routing.
+  // Incoming connections are checked again after their reply, as it could say
+  // something else, and others may have been accepted meanwhile
+
+  if (gnet->peerType != ULTRAPEER)
+  {
+    sendFail(num, 503, "Shielded leaf node");
+    closeConnection(num, "Not an Ultrapeer");
+    return;
+  }
+
+  if (!allowIncoming())
+  {
+    // We're full now
+
+    sendFail(num, 503, "Leaf connections full");
+    closeConnection(num, "Sent busy signal");
+    return;
+  }
+
+  if (gnet->type == GNET_OUTGOING)
+  {
+    sendOK(num);
+    return;
+  }
+
+  if (waiting)
+  {
+    gnetHandshakeSuccessful(num);
+    return;
+  }
+
+  // Incoming connections: we must send our headers and wait for the reply.
+  // This connection itself counts as one from that address
+
+  acceptable = acceptableIP(gnet->ip, gnet->port);
+
+  if (acceptable == -1)
+  {
+    sendFail(num, 400, "Local connection");
+    closeConnection(num, "Local connection");
+  }
+  else if (acceptable >= 2)
+  {
+    sendFail(num, 409, "Already connected");
+    closeConnection(num, "Already connected");
+  }
+  else
+  {
+    sendInit(num, GNET_INCOMING);
+    gnet->binary = BINARY_REPLY;
+    timeoutReset(ICON_GNUTELLANET, num);
+  }
+}
+
+void removeConnection(int num)
+{
+  ref->gnet.array[num].status = STATUS_DOINGSODALL;
+  ref->gnet.current           = ref->gnet.current - 1;
+}
+
+int getConnectionFromIPPort(int ip, int port)
+{
+  int         num = -1, i;
+  struct gnet *gnet;
+
+  debug(DEBUG_NETWORKING, DEBUG_AUTOACTION,
+        "Looking for %d:%d...\n", ip, port);
+
+  for (i = 0; i < ref->gnet.gnetarraysize; i++)
+  {
+    gnet = &ref->gnet.array[i];
+
+    if (gnet->ip != 0)
+      debug(DEBUG_NETWORKING, DEBUG_WORKINGS,
+            "Comparing against %d, %d, %d\n",
+            gnet->status, gnet->ip, gnet->port);
+
+    if (gnet->status == STATUS_CONNECTED &&
+        gnet->ip     == ip               &&
+        gnet->port   == port)
+    {
+      num = i;
+      break;
+    }
+  }
+
+  return num;
+}
+
+void sendQueued(int num)
+{
+  // Sends as much of the queued data as the connection will take
+
+  int         sent;
+  struct gnet *gnet;
+
+  gnet = &ref->gnet.array[num];
+
+  if (gnet->stream.outLength == 0 || gnet->status != STATUS_CONNECTED)
+    return;
+
+  sent = socketSendData(gnet->socket, gnet->stream.out,
+                        gnet->stream.outLength);
+
+  if (sent < 0)
+    copyText(gnet->close_now, sizeof(gnet->close_now), socketGetError());
+  else
+    streamSent(&gnet->stream, sent);
+}
+
+void sendData(int num, const void *data, int length)
+{
+  // Sends data, or queues what cannot be sent yet. If this fails, the
+  // connection is not closed until it is next polled, so callers need not
+  // worry about it disappearing
+
+  struct gnet *gnet;
+
+  gnet = &ref->gnet.array[num];
+
+  if (gnet->close_now[0] != 0 || gnet->status != STATUS_CONNECTED)
+    return;
+
+  debug(DEBUG_NETWORKING, DEBUG_DATA, "Sending data below (%d):\n", num);
+  debugRaw(DEBUG_NETWORKING, DEBUG_DATA, (char *)data, length);
+
+  if (streamQueue(&gnet->stream, data, length))
+    sendQueued(num);
+  else
+    strcpy(gnet->close_now, "Send queue full");
+}
+
+int sendMessage(int num, struct wireWriter *w)
+{
+  // Finishes and sends a message. Returns FALSE if it was too large
+
+  int length = wireFinish(w);
+
+  if (length < 0)
+  {
+    debug(DEBUG_GNET, DEBUG_ERROR, "Message for %d did not fit\n", num);
+    return FALSE;
+  }
+
+  sendData(num, w->data, length);
+  incrementSent(&ref->gnet.array[num]);
+  updateSentReceived(num);
+
+  return TRUE;
+}
+
+void getHostname(int ip, char *output)
+{
+  // The output needs 16 characters
+
+  unsigned char *bytes = (unsigned char *)&ip;
+
+  sprintf(output, "%d.%d.%d.%d", bytes[0], bytes[1], bytes[2], bytes[3]);
+}
+
+int getIPInteger(char *input)
+{
+  // Returns 0 if this is not an address
+
+  int ip, port;
+
+  return wireParseAddress(input, &ip, &port) ? ip : 0;
+}
+
+void closeAllGnets(void)
+{
+  int i;
+
+  for (i = 0; i < MAX_GNETS; i++)
+  {
+    if (ref->gnet.array[i].status != STATUS_DOINGSODALL &&
+        ref->gnet.array[i].status != STATUS_DYING)
+    {
+      closeConnection(i, "Shutting Down");
+    }
+  }
+}
+
+void closeListeningSocket(void)
+{
+  // Closes the main listening socket if it's active
+
+  if (ref->gnet.settings.allow_incoming &&
+      ref->gnet.port != 0)
+    closeSocket(ref->gnet.socket);
+}
+
+int clientMode(void)
+{
+  // Returns the current client mode. Only Ultrapeers route messages these
+  // days, and that takes more than most RISC OS computers have to offer
+
+  return LEAF;
+}
+
+                         ////////////////////////////
+                         //// FIREWALL DETECTION ////
+                         ////////////////////////////
+
+void firewallSecondPoll(int time)
+{
+  // Called every second
+
+  static int lighton = 0;
+
+  // See how we're doing with the firewall checking. Give up if it's
+  // taken too long to get a connectback response
+
+  if (ref->gnet.firewallChecking + FIREWALL_TIMEOUTTCP <= time)
+  {
+    // Passed the time we usually wait to check for firewall status
+
+    // Connections are asked as they are made, so if nobody has been asked
+    // then there was nobody to ask, and we wait again
+
+    if (ref->gnet.firewallRequestsTCP > 0)
+      firewallGiveUp();
+    else
+      ref->gnet.firewallChecking = time;
+  }
+
+  // Update the status icon
+
+  updateStatusIconConnection(lighton);
+  lighton = !lighton;
+}
+
+void firewallReceivedTCP(void)
+{
+  // Yay - received a TCP connect back!
+
+  debug(DEBUG_NETWORKING, DEBUG_AUTOACTION, "Firewall Detection: " \
+        "Received TCP connection - not firewalled :-)\n");
+
+  ref->gnet.firewalled        = FALSE;
+  ref->gnet.firewallChecking  = 0;
+  ref->gnet.firewallNextCheck = Time_Monotonic() + FIREWALL_NEXTCHECK;
+
+  updateStatusIconConnection(1);
+}
+
+void firewallReceivedUDP(void)
+{
+}
+
+void firewallCheckNow(void)
+{
+  debug(DEBUG_NETWORKING, DEBUG_AUTOACTION,
+        "Firewall Detection: Starting detection routine.\n");
+
+  ref->gnet.firewallChecking    = Time_Monotonic();
+  ref->gnet.firewallRequestsTCP = 0;
+  ref->gnet.firewallRequestsUDP = 0;
+
+  // If any connections are active, send the BEAR/7v1 now
+
+  vendorSendConnectbackTCPToMany(FIREWALL_MAXREQUESTSTCP);
+}
+
+void firewallGiveUp(void)
+{
+  debug(DEBUG_NETWORKING, DEBUG_AUTOACTION,
+        "Firewall Detection: Giving up after %d tries " \
+        "and %dcs. Assuming firewalled.\n", ref->gnet.firewallRequestsTCP,
+        Time_Monotonic() - ref->gnet.firewallChecking);
+
+  Icon_SetText(ref->win.main, ICON_STATUS, "This computer is firewalled");
+
+  ref->gnet.firewalled        = TRUE;
+  ref->gnet.firewallChecking  = 0;
+  ref->gnet.firewallNextCheck = Time_Monotonic() + FIREWALL_NEXTCHECK;
+}

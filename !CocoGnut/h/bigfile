@@ -1,0 +1,19 @@
+/* Files of up to 4GB, which is as much as RISC OS can do. The positions of the
+   C library are signed, so it stops at 2GB. Everything takes a position, so
+   the parts of a file can be read and written in any order. */
+
+#ifndef COCOGNUT_BIGFILE_H
+#define COCOGNUT_BIGFILE_H
+
+#define BIG_READ   0x4F
+#define BIG_CREATE 0x8F // Replaces any file of that name
+#define BIG_UPDATE 0xCF
+
+extern int bigOpen(const char *name, int mode); // Returns 0 if it cannot
+extern int bigClose(int file); // FALSE if the last of it was not written
+extern int bigRead(int file, void *buf, int length, unsigned int position);
+extern int bigWrite(int file, const void *buf, int length,
+                    unsigned int position);
+extern int bigSize(const char *name, unsigned int *size);
+
+#endif

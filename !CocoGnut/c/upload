@@ -1,0 +1,892 @@
+// CocoGnut uploading functions
+
+#include "cocognut.h"
+#include "upload.h"
+
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gnet_con_init.h"
+#include "gui_main.h"
+#include "gui_list.h"
+#include "transfer.h"
+#include "bigfile.h"
+#include "timeout.h"
+#include "database.h"
+#include "filestore.h"
+
+int activeUploads(void)
+{
+  return (ref->gnet.ul_trying + ref->gnet.ul_stopped + ref->gnet.uploads);
+}
+
+void uploadView(void)
+{
+  int           i, uploads = 0;
+  struct upload *upload;
+
+  // uploads = activeUploads() + ref->gnet.ul_queued;
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    upload       = &ref->gnet.upload[i];
+
+    if (upload->status != STATUS_DOINGSODALL)
+    {
+      upload->icon = createUploadLine(upload, uploads);
+      uploads++;
+    }
+  }
+}
+
+static int uploadFind(sqlite_vm *vm)
+{
+  // Finishes a query for a ROWID. Returns -1 if there is none
+
+  const char **colsVal;
+  int        cols, index = -1;
+
+  if (databaseStep(vm, &cols, &colsVal, NULL) == SQLITE_ROW)
+    index = atoi(colsVal[0]);
+
+  databaseFinaliseReport(vm);
+  return index;
+}
+
+int uploadGetRealIndex(const char *line)
+{
+  // Called when a GET request has been received. Returns the file's number,
+  // -1 for file not found, -2 for unrecognised requests/not implemented or
+  // -3 for internal errors
+
+  int       index, found = -1;
+  char      *path, *name, *utf8, *filename = NULL, *escaped, *end;
+  char      sha1[WIRE_SHA1];
+  sqlite_vm *vm;
+
+  // GETs can come in the form of GET /get/[file-index]/[file-name] for
+  // classic requests, or GET /uri-res/N2R?[URN] for URN requests
+
+  path = strdup(line + 4);
+
+  if (path == NULL)
+    return -3;
+
+  // Remove the HTTP/1.x from the end. Badly programmed servents don't
+  // URI-escape spaces, so it is the last one that counts
+
+  end = strrchr(path, ' ');
+
+  if (end != NULL && strncmp(end, " HTTP", 5) == 0)
+    *end = 0;
+
+  if (strncasecmp(path, "/uri-res/N2R?urn:sha1:", 22) == 0)
+  {
+    // Request is by URN. Only a valid hash may go into the query
+
+    if (wireCopySha1(sha1, path + 22, strlen(path + 22)) &&
+        databaseQueryReportPrintf("SELECT ROWID FROM file WHERE sha1='%s'",
+                                  &vm, sha1) == SQLITE_OK)
+      found = uploadFind(vm);
+
+    free(path);
+    return found;
+  }
+
+  name = NULL;
+
+  if (strncmp(path, "/get/", 5) == 0)
+    name = strchr(path + 5, '/');
+
+  if (name == NULL)
+  {
+    debug(DEBUG_TRANSFER, DEBUG_FAIL,
+          "Upload: Unrecognised GET Request: %s\n", line);
+    free(path);
+    return -2;
+  }
+
+  index = atoi(path + 5);
+  name++;
+
+  // The filename will take up no more space than the URI version
+
+  utf8 = malloc(strlen(name) + 1);
+
+  if (utf8 != NULL)
+  {
+    convertFilenameURI(name, utf8, FALSE, TRUE);
+    filename = charsetToLocal(utf8, NULL);
+  }
+
+  free(utf8);
+  free(path);
+
+  if (filename == NULL || databaseEscape(filename, &escaped))
+  {
+    free(filename);
+    return -3;
+  }
+
+  // Does the index and filename match? If not, any file of that name will do
+
+  if (databaseQueryReportPrintf("SELECT ROWID FROM file WHERE ROWID=%d " \
+                                "AND filename='%s'", &vm, index, escaped)
+      == SQLITE_OK)
+    found = uploadFind(vm);
+
+  if (found == -1 &&
+      databaseQueryReportPrintf("SELECT ROWID FROM file WHERE filename=" \
+                                "'%s'", &vm, escaped) == SQLITE_OK)
+    found = uploadFind(vm);
+
+  free(filename);
+  free(escaped);
+
+  return found;
+}
+
+static char *uploadRefusal(int index)
+{
+  // What to say for the errors of uploadGetRealIndex
+
+  switch (index)
+  {
+    case -1: return "404 File not found";
+    case -2: return "501 Not Implemented";
+    default: return "500 Internal Error";
+  }
+}
+
+void uploadGETReceivedFromPush(int connection, char *data)
+{
+  // Called when the initial GET request is received with the original
+  // message was a GIV, i.e. we already know this is an upload
+
+  int           index;
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[connection];
+
+  // Get the verified index of the request
+
+  index = uploadGetRealIndex(data);
+
+  debug(DEBUG_TRANSFER, DEBUG_AUTOACTION, "Detected GET request " \
+        "originating from a GIV request (file index is %d)\n", index);
+
+  if (index >= 0)
+  {
+    // It need not be the file that the push was for
+
+    filestoreFreeFile(upload->file);
+    upload->file    = filestoreFileInfo(index);
+    upload->filenum = index;
+
+    // The icon refers to the old filename
+
+    if (ref->win.viewing == ICON_UPLOADS)
+      upload->icon = recreateTransferLine(connection, ICON_UPLOADS);
+
+    if (upload->file == NULL)
+      index = -3;
+  }
+
+  if (index < 0)
+  {
+    HTTPError(upload->socket, uploadRefusal(index));
+    uploadCloseConnection(connection, uploadRefusal(index));
+    return;
+  }
+
+  upload->rangeFrom = 0;
+  upload->rangeTo   = upload->file->size;
+}
+
+void uploadGETReceived(int connection, char *data)
+{
+  int           index, num;
+  struct upload *upload;
+
+  // Get the verified index of the request
+
+  index = uploadGetRealIndex(data);
+
+  if (index < 0)
+  {
+    HTTPError(ref->gnet.array[connection].socket, uploadRefusal(index));
+    closeConnection(connection, uploadRefusal(index));
+    return;
+  }
+
+  // OK. It's passed our checks, so we'll allocate it some upload space!
+
+  num = newUpload(index);
+
+  if (num == -1)
+  {
+    // We could not get an upload location for this
+
+    HTTPError(ref->gnet.array[connection].socket, "503 No upload room");
+    closeConnection(connection, "* No upload room");
+    return;
+  }
+
+  // Update Gnutellanet window
+
+  ref->gnet.array[connection].type = GNET_UPLOAD;
+  updateTypeIcon(connection);
+
+  upload = &ref->gnet.upload[num];
+
+  // Need to link the Gnutellanet connection to a download connection, and
+  // update the GUI
+
+  upload->status    = STATUS_CONNECTED;
+  upload->socket    = ref->gnet.array[connection].socket;
+  upload->ip        = ref->gnet.array[connection].ip;
+  upload->port      = ref->gnet.array[connection].port;
+  upload->binary    = BINARY_INIT;
+  upload->push      = FALSE;
+  strcpy(upload->iptext, ref->gnet.array[connection].iptext);
+
+  setStatusText(connection, "Upload");
+  ref->gnet.array[connection].status  = STATUS_DYING;
+  timeoutReset(ICON_GNUTELLANET, connection);
+  timeoutReset(ICON_UPLOADS, num);
+
+  debug(DEBUG_TRANSFER, DEBUG_AUTOACTION, "GET request detected " \
+        "(index = %d)\n", index);
+}
+
+int newUpload(int index)
+{
+  int           i, ulnum = -1, position;
+  struct upload *upload;
+
+  // The Upload number is the number of the first free Upload
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    if (ref->gnet.upload[i].status == STATUS_DOINGSODALL)
+    {
+      ulnum = i;
+      break;
+    }
+  }
+
+  if (ulnum == -1)
+  {
+    // All slots are not STATUS_DOINGSODALL. Try and remove the slot which
+    // will clear the first
+
+    ulnum = uploadForcedToClear();
+
+    if (ulnum == -1)
+    {
+      // Was not possible - all upload slots are busy
+      return -1;
+    }
+    else
+    {
+      // Clear this upload so we can use it
+
+      clearUpload(ulnum);
+    }
+  }
+
+  position = activeUploads();
+  upload   = &ref->gnet.upload[ulnum];
+
+  // File information
+
+  upload->filenum   = index;
+  #ifdef ENABLE_DATABASE
+    upload->file    = filestoreFileInfo(index);
+  #else
+    upload->file    = &ref->gnet.filestore.array[index];
+  #endif
+
+  if (upload->file == NULL)
+  {
+    // File does not exist
+
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "File not found (index was %d)\n",
+          index);
+    return -1;
+  }
+
+  upload->queued    = FALSE;
+  upload->status    = STATUS_RESERVED;
+  timeoutReset(ICON_UPLOADS, ulnum);
+
+  upload->rangeFrom = 0;                      // Default
+  if (upload->file == NULL)
+    upload->rangeTo   = 0;
+  else
+    upload->rangeTo   = upload->file->size;     // Default
+  upload->currPos   = 0;
+  upload->handle    = 0;
+  upload->socket    = -1;
+  upload->binary    = BINARY_INIT;
+
+  // Allocate room for buffer
+
+  upload->buf       = (char *)malloc(UPLOAD_BUFFER);
+  upload->bufSize   = UPLOAD_BUFFER;
+  upload->bufPos    = 0;
+
+  if (upload->buf == NULL)
+  {
+    // Could not allocate buffer memory
+
+    debug(DEBUG_TRANSFER, DEBUG_ERROR,
+          "Could not allocate upload buffer memory\n");
+    filestoreFreeFile(upload->file);
+    upload->file   = NULL;
+    upload->status = STATUS_DOINGSODALL;
+
+    return -1;
+  }
+
+  // GUI information
+
+  upload->selected  = FALSE;
+  strcpy(upload->info, "Reading headers...");
+
+  // Update the amount of uploads attempted
+
+  ref->gnet.ul_trying++;
+  updateStatusIcons(UPLOADS);
+
+  // Create the relevent icons
+
+  if (ref->win.viewing == ICON_UPLOADS)
+    upload->icon = createUploadLine(upload, position);
+
+  return ulnum;
+}
+
+void uploadCloseConnection(int num, char reason[])
+{
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+
+  switch (upload->status)
+  {
+    case STATUS_DOINGSODALL:
+    case STATUS_DYING:
+    case STATUS_STOPPED:
+    case STATUS_COMPLETED:
+      return;
+  }
+
+  closeSocket(upload->socket);
+  debug(DEBUG_TRANSFER, DEBUG_WORKINGS, "Upload socket %d closed\n", num);
+
+  setTransferStatusText(num, reason, ICON_UPLOADS);
+
+  if (upload->handle != 0)
+    bigClose(upload->handle);
+
+  free(upload->buf);
+  upload->handle = 0;
+  upload->buf    = NULL;
+
+  if (upload->binary == BINARY_YES)
+    ref->gnet.uploads--;
+  else
+    ref->gnet.ul_trying--;
+
+  ref->gnet.ul_stopped++;
+
+  #ifdef FORCE_UPLOADCLEAR
+    upload->status = STATUS_DYING;
+    timeoutReset(ICON_UPLOADS, num);
+  #else
+    if (strcmp(reason, "Completed") == 0)
+      upload->status = STATUS_COMPLETED;
+    else
+      upload->status = STATUS_STOPPED;
+  #endif
+
+  updateStatusIcons(UPLOADS);
+}
+
+void uploadRangeHeader(int num, const char *data)
+{
+  // Decode the Range: header, bytes=<first>-<last> with either left out. If
+  // there are several, we only do the first
+
+  unsigned long from = 0, to = 0, size;
+  int           valid;
+  char          *end;
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+
+  debug(DEBUG_TRANSFER, DEBUG_ACTION,
+        "Received range header: %s\n", data);
+
+  // uploadHeadersReceived deals with this
+
+  if (upload->file == NULL)
+    return;
+
+  size  = upload->file->size;
+  valid = strncasecmp(data, "bytes", 5) == 0 &&
+          (data[5] == '=' || data[5] == ' ');
+
+  if (valid)
+  {
+    data += 6;
+    data += strspn(data, " ");
+    to    = size;
+
+    if (data[0] == '-')
+    {
+      // The last so many bytes
+
+      from = strtoul(data + 1, &end, 10);
+      from = from < size ? size - from : 0;
+    }
+    else
+    {
+      from  = strtoul(data, &end, 10);
+      valid = data[0] >= '0' && data[0] <= '9' && *end == '-';
+
+      if (valid && end[1] >= '0' && end[1] <= '9')
+      {
+        to = strtoul(end + 1, NULL, 10);
+        to = to < size ? to + 1 : size;
+      }
+    }
+  }
+
+  if (!valid || from >= to)
+  {
+    HTTPError(upload->socket, "416 Requested Range Not Satisfiable");
+    uploadCloseConnection(num, "Invalid Range");
+    return;
+  }
+
+  // rangeFrom is the byte number to start off at (starting from 0)
+  // rangeTo is the byte number to end at + 1 (max filesize)
+
+  upload->rangeFrom = from;
+  upload->rangeTo   = to;
+}
+
+void uploadHeadersReceived(int num)
+{
+  // Called when we have received all the headers from a GET request
+
+  int               partial, ul_max;
+  char              send[512], hash[WIRE_SHA1], *filename;
+  struct wireWriter w;
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+
+  // See whether we have any upload space left
+
+  ul_max = ref->gnet.settings.ul_max;
+
+  if (ref->gnet.uploads >= ul_max)
+  {
+
+    sprintf(send, "503 Too many uploads (%d max)", ul_max);
+    HTTPError(upload->socket, send);
+    transferCloseConnection(num, send, FALSE, ICON_UPLOADS);
+    return;
+  }
+
+  // Check that the file information is valid
+
+  if (upload->file == NULL)
+  {
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "upload->file == NULL\n");
+
+    HTTPError(upload->socket, "500 File allocation error");
+    transferCloseConnection(num, "File allocation error", FALSE,
+                            ICON_UPLOADS);
+    return;
+  }
+
+  // Update the amount of uploads attempted
+
+  ref->gnet.ul_trying--;
+  ref->gnet.uploads++;
+  upload->binary = BINARY_YES;
+  updateStatusIcons(UPLOADS);
+
+  // Get the filename
+
+  filename = malloc(strlen(upload->file->filename) * 2 +
+                    strlen(upload->file->dir->location) + 2);
+
+  if (filename == NULL)
+  {
+    HTTPError(upload->socket, "500 Out of memory");
+    uploadCloseConnection(num, "Out of memory");
+    return;
+  }
+
+  strcpy(filename,upload->file->dir->location);
+  strcat(filename, ".");
+  convertFilenameROS(upload->file->filename, &filename[strlen(filename)],
+                     TRUE);
+
+  // Open the file
+
+  upload->handle = bigOpen(filename, BIG_READ);
+
+  if (upload->handle == 0)
+  {
+    // Could not open
+
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "Could not open file %s\n",
+          filename);
+
+    HTTPError(upload->socket, "500 Could not open file");
+    transferCloseConnection(num, "Could not open file", FALSE,
+                            ICON_UPLOADS);
+
+    free(filename);
+    return;
+  }
+
+  free(filename);
+
+  // Are we sending partial content?
+
+  partial = upload->rangeTo - upload->rangeFrom != upload->file->size;
+
+  wireWriterInit(&w, send, sizeof(send));
+
+  wirePrintf(&w, "HTTP/1.0 %s\r\n" \
+                 "Server: CocoGnut " VERSION "\r\n" \
+                 "Content-Type: application/octet-stream\r\n" \
+                 "Content-Length: %u\r\n",
+             partial ? "206 Partial Content" : "200 OK",
+             upload->rangeTo - upload->rangeFrom);
+
+  if (partial)
+    wirePrintf(&w, "Content-Range: bytes %u-%u/%u\r\n", upload->rangeFrom,
+               upload->rangeTo - 1, upload->file->size);
+
+  if (wireCopySha1(hash, upload->file->sha1, strlen(upload->file->sha1)))
+    wirePrintf(&w, "X-Gnutella-Content-URN: urn:sha1:%s\r\n", hash);
+
+  wirePrintf(&w, "Connection: close\r\n\r\n");
+
+  debug(DEBUG_TRANSFER, DEBUG_DATAHEADER, "Sending upload header:\n%s\n",
+         send);
+
+  // If we don't manage to send all the data...
+
+  if (transferSendData(num, send, w.length, ICON_UPLOADS, FALSE) !=
+      w.length)
+    return;
+
+  // Preload some file data
+
+  uploadFillBuffer(num);
+
+  setTransferStatusText(num, "Initialising...", ICON_UPLOADS);
+}
+
+// Actual sending functions
+
+void uploadFillBuffer(int num)
+{
+  // Fills up a file upload buffer
+
+  int           objects;
+  unsigned int  tosend;
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+
+  // If we're doing a range limited upload, we might not want until the end
+  // of the file
+
+  tosend = upload->rangeTo - upload->rangeFrom - upload->currPos;
+
+  if (tosend > UPLOAD_BUFFER)
+    tosend = UPLOAD_BUFFER;
+
+  // Remember - we might not fill the buffer
+
+  objects = bigRead(upload->handle, upload->buf, tosend,
+                    upload->rangeFrom + upload->currPos);
+
+  upload->bufSize = objects > 0 ? objects : 0;
+  upload->bufPos  = 0;
+
+  // The other end has to take a whole buffer in this time. If any byte would
+  // do, a few slow ones could hold all of the upload places
+
+  timeoutReset(ICON_UPLOADS, num);
+}
+
+void uploadPoll(int num)
+{
+  // Poll for an upload in the BINARY state - used to send more data if
+  // possible
+
+  int           sent;
+  unsigned int  total;
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+  total  = upload->rangeTo - upload->rangeFrom;
+
+  if (upload->bufPos == upload->bufSize && upload->currPos < total)
+  {
+    uploadFillBuffer(num);
+
+    if (upload->bufSize == 0)
+    {
+      // The file is shorter than it was
+
+      transferCloseConnection(num, "File error", FALSE, ICON_UPLOADS);
+      return;
+    }
+  }
+
+  // Try to send some data (ignoring 'Full' status)
+
+  if (upload->currPos < total)
+  {
+    sent = transferSendData(num, &upload->buf[upload->bufPos],
+                            upload->bufSize - upload->bufPos,
+                            ICON_UPLOADS, TRUE);
+
+    // Nothing was sent, or we got an error and the connection has already
+    // been closed for us
+
+    if (sent <= 0)
+      return;
+
+    upload->currPos += sent;
+    upload->bufPos  += sent;
+
+    transferProgress(num, ICON_UPLOADS, upload->currPos, total);
+  }
+
+  if (upload->currPos == total)
+    transferCloseConnection(num, "Completed", FALSE, ICON_UPLOADS);
+}
+
+int uploadFromIconBase(int iconbase, char queued)
+{
+  int i, pos = -1;
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    if ((ref->gnet.upload[i].status != STATUS_DOINGSODALL) &&
+        (ref->gnet.upload[i].icon   == iconbase))
+    {
+      pos = i;
+      break;
+    }
+  }
+
+  return pos;
+
+}
+
+// Push handling
+
+// Anybody can send pushes, so limit how many hosts we try at once for them
+
+#define MAX_PUSHES          8
+#define MAX_PUSHES_PER_HOST 2
+
+void uploadPushReceived(int ip, char iptext[], int port, int index)
+{
+  int           num, i, total = 0, same = 0;
+  struct upload *upload;
+
+  debug(DEBUG_TRANSFER, DEBUG_AUTOACTION, "Push was for us\n");
+
+  if (index < 0)
+  {
+    // Invalid index number
+
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "Invalid index number\n");
+    return;
+  }
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    if (ref->gnet.upload[i].status == STATUS_CONNECTING)
+    {
+      total++;
+
+      if (ref->gnet.upload[i].ip == ip)
+        same++;
+    }
+  }
+
+  if (port < LOWEST_PORT || total >= MAX_PUSHES ||
+      same >= MAX_PUSHES_PER_HOST)
+  {
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "Push refused\n");
+    return;
+  }
+
+  // Start a connection attempt
+
+  num = newUpload(index);
+
+  if (num == -1)
+  {
+    // Could not sort out a new upload
+
+    debug(DEBUG_TRANSFER, DEBUG_WARNING, "Unable to start push upload\n");
+    return;
+  }
+
+  upload = &ref->gnet.upload[num];
+
+  // Insert upload information
+
+  upload->ip        = ip;
+  upload->port      = port;
+  upload->binary    = BINARY_INIT;
+  upload->push      = TRUE;
+  strcpy(upload->iptext, iptext);
+
+  // Connect to host
+
+  upload->socket = socketConnectToAddr(ip, port);
+
+  //E(_swix(ESocket_ConnectToHost, _INR(0,1)|_OUT(0), iptext, port,
+  //        &upload->socket));
+
+  upload->status    = STATUS_CONNECTING;
+  setTransferStatusText(num, "Connecting...", ICON_UPLOADS);
+}
+
+void uploadConnectedSocket(int num)
+{
+  // Called when a push upload socket has connected
+
+  char          *sendString, serventID[33], *uri = NULL, *name = NULL;
+  int           stringLen;
+  struct upload *upload;
+
+  upload  = &ref->gnet.upload[num];
+
+  // Convert our Servent ID into hexadecimal
+
+  stringToHexString(&ref->gnet.serventid, serventID);
+
+  // URL-encode the filename
+
+  if (upload->file != NULL)
+    name = charsetToUTF8(upload->file->filename);
+
+  if (name != NULL)
+  {
+    uri = malloc(convertFilenameURI(name, NULL, TRUE, FALSE) + 1);
+
+    if (uri != NULL)
+      convertFilenameURI(name, uri, TRUE, TRUE);
+
+    free(name);
+  }
+
+  // Need to send GIV string
+
+  stringLen  = 4 + 16 + 1 + 32 + 1 + (uri ? strlen(uri) : 0) + 3;
+  sendString = malloc(stringLen);
+
+  if (sendString == NULL)
+  {
+    free(uri);
+    uploadCloseConnection(num, "Out of memory");
+    return;
+  }
+
+  stringLen = sprintf(sendString, "GIV %d:%s/%s\n\n",
+                      upload->filenum, serventID, uri ? uri : "");
+
+  debug(DEBUG_TRANSFER, DEBUG_DATAHEADER,
+        "Outputting GIV string (%d bytes): %s\n", stringLen, sendString);
+
+  transferSendData(num, sendString, stringLen, ICON_UPLOADS, FALSE);
+
+  free(uri);
+  free(sendString);
+}
+
+void clearUpload(int num)
+{
+  // Completely removes an upload
+
+  struct upload *upload;
+
+  upload = &ref->gnet.upload[num];
+
+  if (upload->status == STATUS_DOINGSODALL)
+  {
+    errorReport(0, "This upload is already inactive and not " \
+                    "present");
+    return;
+  }
+
+  // If the upload is in progress, we wish to close the connection and other
+  // internal things
+
+  uploadCloseConnection(num, "Internal");
+  ref->gnet.ul_stopped--;
+
+  if (ref->win.viewing == ICON_UPLOADS)
+  {
+    GUIlistRemoveRow(num, ICON_UPLOADS);
+    checkWindowHeight(ref->win.upload, activeUploads() * 40);
+  }
+
+  // Free up memory used
+
+  #ifdef ENABLE_DATABASE
+    filestoreFreeFile(upload->file);
+  #endif
+
+  upload->file   = NULL;
+  upload->status = STATUS_DOINGSODALL;
+}
+
+void uploadQueuePoll(void)
+{
+  // Called every second or so... This will retry uploads, sometime
+}
+
+int uploadForcedToClear(void)
+{
+  // If we need a new upload slot, but all of them are full, find out which
+  // one will be cleared first and force it to clear instantly. Return -1
+  // if all upload slots are not DYING
+
+  int           i, chosen = -1, earliesttime = 0x70000000;
+  struct upload *upload;
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    upload = &ref->gnet.upload[i];
+
+    if (upload->status == STATUS_DYING)
+    {
+      if (upload->timeout < earliesttime)
+      {
+        earliesttime = upload->timeout;
+        chosen       = i;
+      }
+    }
+  }
+
+  return chosen;
+}

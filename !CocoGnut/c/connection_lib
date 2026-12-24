@@ -1,0 +1,601 @@
+// CocoGnut connection library
+
+#include <ctype.h>
+
+#include "cocognut.h"
+#include "connection_lib.h"
+
+#define CryptRandom_Byte        0x51980
+#define CryptRandom_Stir        0x51981
+#define CryptRandom_AddNoise    0x51982
+#define CryptRandom_Block       0x51983
+#define CryptRandom_Word        0x51984
+
+// Main
+extern void outputBacktrace(char prefix[]);
+
+void randomBytes(void *value, int length)
+{
+  FILE *file;
+  int  got = 0;
+
+  file = fopen("/dev/urandom", "r");
+
+  if (file != NULL)
+  {
+    got = fread(value, 1, length, file);
+    fclose(file);
+  }
+
+  // Our identity and message IDs must be unique, so we cannot go on without
+
+  if (got != length)
+    errorReportFatal(0, "No random numbers - is CryptRandom loaded?");
+}
+
+int randomInt(int maximum)
+{
+  unsigned int word;
+
+  randomBytes(&word, sizeof(word));
+
+  return (word % maximum);
+}
+
+void copyText(char *out, int size, const char *in)
+{
+  // Copies as much as fits. Text from the network may contain control
+  // characters, which the Wimp would take as the end of the string
+
+  int i;
+
+  for (i = 0; i < size - 1 && in[i] != 0; i++)
+    out[i] = ((unsigned char)in[i] < 32 || in[i] == 127) ? ' ' : in[i];
+
+  out[i] = 0;
+}
+
+void shortenedStringFromInt(double input, char *output, char shifting)
+{
+  // Returns a value like '24.5M' from an integer. Shifting makes it divide
+  // by 1024 instead of 1000
+
+  int    ending = 0, maxvalue;
+  char   endchar;
+  float  result;
+
+  result = input;
+
+  if (shifting)
+    maxvalue = 1024;
+  else
+    maxvalue = 1000;
+
+  while (result >= maxvalue)
+  {
+    ending++;
+
+    if (shifting)
+      result = result / 1024;
+    else
+      result = result / 1000;
+  }
+
+  switch(ending)
+  {
+    case 0: endchar = 0;   break;
+    case 1: endchar = 'K'; break;
+    case 2: endchar = 'M'; break;
+    case 3: endchar = 'G'; break;
+    case 4: endchar = 'T'; break;
+    case 5: endchar = 'P'; break;
+    case 6: endchar = 'E'; break;
+    case 7: endchar = 'Z'; break;
+    case 8: endchar = 'Y'; break;
+    default:endchar = '?'; break;
+  }
+
+  if (endchar == 0)
+    sprintf(output, "%.0f", result);
+  else
+    sprintf(output, "%.1f%c", result, endchar);
+}
+
+char hexCharToHex(char in)
+{
+  // Converts a hexadecimal character, eg. '4' and 'A' to 4 and 10
+
+  if (in >= '0' && in <= '9')
+    return in - '0';
+
+  if (in >= 'A' && in <= 'F')
+    return in - 'A' + 10;
+
+  if (in >= 'a' && in <= 'f')
+    return in - 'a' + 10;
+
+  debug(DEBUG_LOWLEVEL, DEBUG_WARNING,
+        "hexCharToHex - Invalid char %c\n", in);
+
+  return 0;
+}
+
+int convertFilenameURI(char input[], char *output, int toURI, int write)
+{
+  // Converts a filename to/from RISC OS standards. If write isn't used,
+  // we merely find the length of the string and return it
+
+  int  length, i, offset = 0;
+  char character, char1, char2;
+
+  length = strlen(input);
+
+  for (i = 0; i < length; i++)
+  {
+    character = input[i];
+
+    switch (toURI)
+    {
+      case TRUE: // Convert filename to the URI Generic Syntax
+        switch (character)
+        {
+          // We don't allow Control characters (00-1F and 7F, but they
+          // shouldn't have been passed anyway)
+
+          case ' ':
+          case '<': case '>': case '#': case '%': case '"': // Delims
+          case '{': case '}': case '|': case '\\': case '^':
+          case '[': case ']': case '`':
+            if (write)
+              sprintf(&output[offset], "%%%02X", (unsigned char)character);
+
+            offset += 3;
+            break;
+
+          default:
+            if (character < 32 || character >= 127)
+            {
+              if (write)
+                sprintf(&output[offset], "%%%02X", (unsigned char)character);
+
+              offset += 3;
+              break;
+            }
+
+            if (write)
+              output[offset] = character;
+
+            offset++;
+            break;
+        }
+        break;
+
+      case FALSE: // Convert URI Generic Syntax to the local filename
+        switch (character)
+        {
+          case '%': // A special case character
+            if (!isxdigit(input[i + 1]) || !isxdigit(input[i + 2]))
+            {
+              // Error in scanning
+
+              debug(DEBUG_NETWORKING, DEBUG_WARNING,
+                    "Cannot de-URL encode %s\n", input);
+
+              if (write)
+                output[offset] = '%';
+
+              offset++;
+            }
+            else
+            {
+              // Successfully have both characters
+
+              char1 = hexCharToHex(input[i + 1]);
+              char2 = hexCharToHex(input[i + 2]);
+
+              character = char2 + (0x10 * char1);
+
+              if (write)
+                output[offset] = character;
+
+              offset++;
+              i+=2;
+            }
+            break;
+
+          default:
+            if (write)
+              output[offset] = character;
+
+            offset++;
+            break;
+        }
+    }
+  }
+
+  if (write)
+    output[offset] = 0;
+
+  return offset;
+}
+
+int hexStringToString(const char *in, void *out)
+{
+  // Converts a 32-character hexadecimal string such as
+  // 809BC12168A1852CFF5D7A785833F600 into 16 bytes. Returns FALSE if it
+  // is not one
+
+  unsigned char *bytes = out;
+  int           i;
+
+  for (i = 0; i < 32; i++)
+  {
+    if (!isxdigit((unsigned char)in[i]))
+      return FALSE;
+  }
+
+  for (i = 0; i < 16; i++)
+    bytes[i] = hexCharToHex(in[i * 2]) * 16 + hexCharToHex(in[i * 2 + 1]);
+
+  return TRUE;
+}
+
+void stringToHexString(const void *in, char *out)
+{
+  // Converts 16 bytes into their hexadecimal equivalent, 32 characters and
+  // a NUL, eg. 809bc12168a1852cff5d7a785833f600
+
+  const unsigned char *bytes = in;
+  int                 i;
+
+  for (i = 0; i < 16; i++)
+    sprintf(&out[i * 2], "%02x", bytes[i]);
+}
+
+void toLower(char *in, char *out)
+{
+  // Converts the string pointed to by in to lower case
+
+  int i, length;
+
+  length = strlen(in);
+
+  for (i = 0; i < length; i++)
+  {
+    out[i] = tolower(in[i]);
+  }
+
+  out[length] = 0;
+}
+
+int activeGnet(int num)
+{
+  // Checks whether this connection is an active Gnutellanet connection
+
+  struct gnet *slot;
+
+  slot = &ref->gnet.array[num];
+
+  if ((slot->type == GNET_OUTGOING || slot->type == GNET_INCOMING) &&
+      (slot->status == STATUS_CONNECTED && slot->binary == BINARY_YES))
+    return 1;
+  else
+    return 0;
+}
+
+                         /////////////////////////////
+                         //// SOCKET CONNECTIVITY ////
+                         /////////////////////////////
+
+// Socket debugging //
+
+int findSocket(int socket)
+{
+  int i = 0, found = FALSE;
+
+  while (i <= 255)
+  {
+    if (ref->gnet.socketActive[i] == -1)
+      break;
+
+    if (ref->gnet.socketActive[i] == socket)
+    {
+      found = TRUE;
+      break;
+    }
+
+    i++;
+  }
+
+  return found;
+}
+
+void removeSocket(int socket)
+{
+  int i = 0, j;
+
+  while (i <= 255)
+  {
+    if (ref->gnet.socketActive[i] == -1)
+    {
+      errorReport(0, "Cannot remove socket from debug list?!");
+      return;
+    }
+
+    if (ref->gnet.socketActive[i] == socket)
+    {
+      for (j = i; j < 255; j++)
+      {
+        ref->gnet.socketActive[j] = ref->gnet.socketActive[j+1];
+
+        if (ref->gnet.socketActive[j] == -1)
+          break;
+      }
+
+      break;
+    }
+
+    i++;
+  }
+}
+
+void insertSocket(int socket)
+{
+  int i = 0;
+
+  // No socket was obtained
+
+  if (socket < 0)
+    return;
+
+  while (i <= 254)
+  {
+    if (ref->gnet.socketActive[i] == -1)
+    {
+      ref->gnet.socketActive[i]   = socket;
+      ref->gnet.socketActive[i+1] = -1;
+
+      break;
+    }
+
+    i++;
+  }
+
+  if (i == 255)
+    errorReport(0, "Socket Debug: Cannot handle > 255 sockets");
+}
+
+// Socket functions //
+
+void closeSocket(int socket)
+{
+  // Never opened
+
+  if (socket < 0)
+    return;
+
+  if (findSocket(socket))
+  {
+    #ifdef ENABLE_NETLIB
+      netCloseSocket(socket);
+    #else
+      E(_swix(ESocket_Forget, _IN(0), socket));
+    #endif
+
+    removeSocket(socket);
+  }
+  else
+  {
+    errorReport(0, "Socket Debugging: Socket not active! Please " \
+                    "send !CocoGnut.ErrorMsg to the author");
+    outputBacktrace("Socket Debugging:");
+  }
+}
+
+int socketConnectToAddr(int ip, int port)
+{
+  int socket;
+
+  #ifdef ENABLE_NETLIB
+    socket = netConnectToAddr(ip, port);
+  #else
+    E(_swix(ESocket_ConnectToAddr, _INR(0,1)|_OUT(0), ip, port,
+            &socket));
+  #endif
+
+  insertSocket(socket);
+
+  return socket;
+}
+
+int socketConnectToHost(char hostname[], int port)
+{
+  int socket;
+
+  #ifdef ENABLE_NETLIB
+    socket = netConnectToHost(hostname, port);
+  #else
+    E(_swix(ESocket_ConnectToHost, _INR(0,1)|_OUT(0), hostname, port,
+            &socket));
+  #endif
+
+  insertSocket(socket);
+
+  return socket;
+}
+
+int socketSendData(int socket, void *start, int length)
+{
+  int sent;
+
+  #ifdef ENABLE_NETLIB
+    sent = netSendData(socket, start, length);
+  #else
+    E(_swix(ESocket_SendData, _INR(0,2)|_OUT(0), socket, start, length,
+            &sent));
+  #endif
+
+  return sent;
+}
+
+int socketOurAddress(int socket)
+{
+  int address;
+
+  #ifdef ENABLE_NETLIB
+    int port;
+
+    netGetLocalAddressInt(socket, &address, &port);
+  #else
+    E(_swix(ESocket_OurAddress, _IN(0)|_OUT(0), socket,
+            &address));
+  #endif
+
+  return address;
+}
+
+void socketTheirAddress(int socket, int *ip, int *port)
+{
+  #ifdef ENABLE_NETLIB
+    netGetRemoteAddressInt(socket, ip, port);
+  #else
+    E(_swix(ESocket_TheirAddress, _IN(0)|_OUTR(0,1), socket,
+            ip, port));
+  #endif
+}
+
+int socketReadData(int socket, void *buf, int bufSize)
+{
+  int length;
+
+  #ifdef ENABLE_NETLIB
+    length = netReadData(socket, buf, bufSize);
+  #else
+    E(_swix(ESocket_ReadData, _INR(0,2)|_OUT(2), socket, buf, bufSize,
+            &length));
+  #endif
+
+  return length;
+}
+
+int socketReadLine(int socket, void *buf,
+                   int bufSize, char eol, int *bufStatus, int *length)
+{
+  int errnum = 0;
+
+  #ifdef ENABLE_NETLIB
+    errnum = netReadLine(socket, buf, bufSize, (int)eol, bufStatus, length);
+  #else
+    E(_swix(ESocket_ReadLine, _INR(0,3)|_OUT(1)|_OUT(2), socket, buf,
+            bufSize, eol, bufStatus, length));
+  #endif
+
+  return errnum;
+}
+
+char *socketDecodeState(int status)
+{
+  char *errortext;
+
+  #ifdef ENABLE_NETLIB
+    errortext = netDecodeState(status);
+  #else
+    E(_swix(ESocket_DecodeState, _IN(0)|_OUT(0), status, &errortext));
+  #endif
+
+  return errortext;
+}
+
+int socketClosed(int socket)
+{
+  int closed;
+
+  #ifdef ENABLE_NETLIB
+    closed = netSocketClosed(socket);
+  #else
+    E(_swix(ESocket_Closed, _INR(0,1)|_OUT(0), socket, 0, &closed));
+  #endif
+
+  return closed;
+}
+
+int socketCheckState(int socket)
+{
+  int status;
+
+  #ifdef ENABLE_NETLIB
+    status = netCheckConnectionState(socket);
+
+    if (status > 0xFF)
+    {
+      // We have a SWI error - report it
+
+      errorReport(0, "socketCheckState error - error number %d",
+                   status);
+    }
+  #else
+    E(_swix(ESocket_CheckState, _IN(0)|_OUT(0), socket, &status));
+  #endif
+
+  return status;
+}
+
+int socketAccept(int socket)
+{
+  int status;
+
+  #ifdef ENABLE_NETLIB
+    status = netAccept(socket);
+
+    if (status < 0 && status != -8)
+    {
+      // The other end may simply have gone away again, so an error box, which
+      // stops everything, will not do. DEBUG_ERROR can show one too
+
+      debug(DEBUG_NETWORKING, DEBUG_WARNING,
+            "Cannot accept socket (%d, %d, %s)\n", socket,
+            status, socketDecodeState(status));
+    }
+  #else
+    E(_swix(ESocket_Accept, _INR(0,1)|_OUT(0), socket, 0, &status));
+  #endif
+
+  return status;
+}
+
+int socketListen(int port)
+{
+  int handle;
+
+  #ifdef ENABLE_NETLIB
+    handle = netListen(NULL, port);
+  #else
+    E(_swix(ESocket_Listen, _IN(0)|_OUT(0), port, &handle));
+  #endif
+
+  // Only insert the handle if it's not invalid (eg. in use)
+
+  if (handle >= 0)
+    insertSocket(handle);
+
+  return handle;
+}
+
+char *socketGetError(void)
+{
+  // Gets the last socket error
+
+  return netGetError();
+}
+
+void confirmSocketsClosed(void)
+{
+  // Check that all the sockets have been closed
+
+  if (ref->gnet.socketActive[0] != -1 && ref->gnet.settings.setup)
+  {
+    errorReport(0, "Warning: There are still sockets opened");
+
+    netDumpSocketList(16);
+  }
+}

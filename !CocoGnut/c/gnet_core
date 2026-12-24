@@ -1,0 +1,421 @@
+// CocoGnut 'New Core' functions
+
+#include "cocognut.h"
+#include "gnet_core.h"
+
+#include "stats.h"
+#include "connection_lib.h"
+
+#ifdef ENABLE_NEWCORE
+
+#define CORE_STARTSIZE 600
+#define CORE_MAXSIZE   20000
+
+#define LEFT  0
+#define RIGHT 1
+
+static unsigned long long hashKey[5];
+
+void coreInit()
+{
+  // Initialise the core when starting CocoGnut
+
+  struct core *core;
+
+  core = &ref->gnet.core;
+
+  randomBytes(hashKey, sizeof(hashKey));
+
+  core->full          = NULL;
+  core->recent        = NULL;
+  core->recentMaxSize = 0;
+
+  coreSwitch(CORE_STARTSIZE);
+}
+
+void coreSwitch(int newsize)
+{
+  // Perform the switch from recent -> full;
+
+  int  i;
+  struct core *core;
+
+  core = &ref->gnet.core;
+
+  // Free the old table
+
+  if (core->full != NULL)
+    free(core->full);
+
+  // Switch them over
+
+  core->full = core->recent;
+
+  // Allocate room for the new table, size given as an argument
+
+  core->recent = malloc(newsize * sizeof(struct coreTable));
+
+  if (core->recent == NULL)
+    errorReportFatal(0, "Not enough room to allocate memory for " \
+                         "main core. Sorry, I must quit now.");
+
+  // Blank the core
+
+  for (i = 0; i < newsize; i++)
+  {
+    core->recent[i].left  = NULL;
+    core->recent[i].right = NULL;
+  }
+
+  // Set up new core variables
+
+  core->fullMaxSize   = core->recentMaxSize;
+  core->recentMaxSize = newsize;
+  core->recentSize    = 0;
+
+  ref->gnet.stats.core.f_timelasted =
+    (Time_Monotonic() - core->recentStartTime) / 100;
+
+  core->recentStartTime = Time_Monotonic();
+
+  debug(DEBUG_LOWLEVEL, DEBUG_AUTOACTION, "Swapped cores. New 'recent' " \
+        "core is of size %d\n", newsize);
+
+  // Update the statistics
+
+  ref->gnet.stats.core.r_entries    = 0;
+  ref->gnet.stats.core.r_size       = newsize;
+  ref->gnet.stats.core.f_entries    =
+  ref->gnet.stats.core.f_size       = core->fullMaxSize;
+
+  statsCoreRedisplay();
+}
+
+static unsigned int hashID(const struct gnet_id *id)
+{
+  unsigned int       words[4];
+  unsigned long long hash = hashKey[4];
+  int                i;
+
+  memcpy(words, id, sizeof(words));
+
+  for (i = 0; i < 4; i++)
+    hash += hashKey[i] * words[i];
+
+  return hash >> 32;
+}
+
+static int compareID(const struct gnet_id *a, const struct gnet_id *b)
+{
+  // Other people choose the IDs. If they knew the order, they could send
+  // them sorted, which makes the tree one long list
+
+  unsigned int hashA = hashID(a), hashB = hashID(b);
+
+  if (hashA != hashB)
+    return hashA < hashB ? -1 : 1;
+
+  return memcmp(a, b, sizeof(struct gnet_id));
+}
+
+#define FULL   0
+#define RECENT 1
+
+int coreSearch(const struct gnet_id *id, short type,
+               struct coreTable **position,
+               struct coreTable **recentPos, char *recentDir)
+{
+  // Search for the Gnet ID in the search tree and return its position
+  //
+  // Return values are:
+  //     1 = Found OK in recent
+  //     0 = Found OK in full
+  //    -1 = Not found (no matching Gnet ID and type)
+  //
+  // For 0 and 1, position refers to where it was found
+  //
+  // For -1 and 0, *recentPos and *recentDir refer to where it should
+  // be placed in the recent table if we were to insert it later.
+  //
+  // The position it should be inserted (and the direction) are returned
+  // via the argument pointers for the recent table. The 'position'
+  // variable corresponds to the actual position of this item in the
+  // tree.
+
+  // If the GnetID is <= the current one, we move left, otherwise, we
+  // move right
+
+  int  pass, memcmpVal, coreTableSize;
+  char found = FALSE, currDir;
+
+  struct core *core;
+
+  // The current core and position within being examined
+
+  struct coreTable *coreTable;
+  struct coreTable *coreCurr, *coreNext;
+  struct coreTable *tableFoundIn;
+
+  core         = &ref->gnet.core;
+  tableFoundIn = NULL;
+
+  // Must first search full and then recent
+
+  for (pass = 0; pass != 2; pass++)
+  {
+    // We call the main function two times, for the different tables
+
+    if (pass == 0)
+    {
+      coreTable     = core->full;
+      coreTableSize = core->fullMaxSize;
+    }
+    else
+    {
+      coreTable     = core->recent;
+      coreTableSize = core->recentSize;
+    }
+
+    // Set up tree variables
+
+    coreCurr  = &coreTable[0];
+    found     = FALSE;
+
+    if (coreTableSize == 0)
+    {
+      // If this is an empty table, we want to put it at the root of
+      // the linked list
+
+      if (coreTable == core->recent)
+      {
+        if (recentPos != NULL)
+          *recentPos = coreCurr;
+
+        if (recentDir != NULL)
+          *recentDir = LEFT;
+      }
+
+      continue;
+    }
+
+    // Traverse the tree!
+
+    do
+    {
+      // Do the comparison
+
+      memcmpVal = compareID(id, &coreCurr->id);
+
+      if (memcmpVal == 0)
+      {
+        // We have found a match on the ID! We now need to make sure
+        // the ID matches, so we search on this now
+
+        if (type == coreCurr->type)
+        {
+          // We'll record the table this is in and the position.
+
+          found        = TRUE;
+          *position    = coreCurr;
+          tableFoundIn = coreTable;
+
+          break;
+        }
+        else
+        {
+          if (type < coreCurr->type)
+          {
+            currDir  = LEFT;
+            coreNext = coreCurr->left;
+          }
+          else
+          {
+            currDir  = RIGHT;
+            coreNext = coreCurr->right;
+          }
+        }
+      }
+      else
+      {
+        if (memcmpVal < 0)
+        {
+          currDir  = LEFT;
+          coreNext = coreCurr->left;
+        }
+        else
+        {
+          currDir  = RIGHT;
+          coreNext = coreCurr->right;
+        }
+      }
+
+      if (coreNext == NULL)
+      {
+        // We've reached the end of our binary search. If this was the
+        // recent core, we know where it should be stored, so we'll copy
+        // the variables for where it should go in the recent table.
+
+        if (coreTable == core->recent)
+        {
+          if (recentPos != NULL)
+            *recentPos = coreCurr;
+
+          if (recentDir != NULL)
+            *recentDir = currDir;
+        }
+
+        break;
+      }
+      else
+        coreCurr = coreNext;
+
+    } while (!found);
+  }
+
+  // End of traversing - return arguments depending on whether we found
+  // the entry or not
+
+  if (tableFoundIn != NULL)
+  {
+    if (tableFoundIn == core->recent)
+      return 1;
+    else
+      return 0;
+  }
+  else
+  {
+    *position = NULL;
+
+    return -1;
+  }
+}
+
+void coreInsert(struct coreTable *linkedFrom, char direction,
+                const struct gnet_id *id, short type, int port, int ip)
+{
+  // Insert a new value into the core table. The direction to link from is
+  // known because we previously checked for duplicates (direction is LEFT
+  // or RIGHT depending on which part of the tree to link)
+
+  struct core *core;
+  int         size, newRoot, seconds;
+
+  core = &ref->gnet.core;
+
+  // Check whether we're creating a new root
+
+  size = core->recentSize;
+
+  if (size == 0)
+  {
+    newRoot = TRUE;
+
+    debug(DEBUG_LOWLEVEL, DEBUG_AUTOACTION, "Creating new root of linked " \
+          "list\n");
+  }
+  else
+    newRoot = FALSE;
+
+  // errorReport(0, "%p %p %p", size, linkedFrom, &core->recent[size]);
+
+  // Check that it's OK to add the entry to this direction
+
+  if (((linkedFrom->left  != NULL && direction == LEFT)  ||
+       (linkedFrom->right != NULL && direction == RIGHT)) && !newRoot)
+  {
+    debug(DEBUG_LOWLEVEL, DEBUG_ERROR,
+          "Direction in linked list is already taken\n");
+    errorReport(0, "Direction in linked list is already taken");
+    return;
+  }
+
+  // Insert the data
+
+  debug(DEBUG_LOWLEVEL, DEBUG_WORKINGS, "Inserted values into table at " \
+        "position %d: ", size);
+  debugRawNoNewLine(DEBUG_LOWLEVEL, DEBUG_WORKINGS, (char *)id, 16);
+  debug(DEBUG_LOWLEVEL, DEBUG_WORKINGS, ", %d %d %d\n", type, port, ip);
+
+  memcpy(&core->recent[size].id, id, 16);
+  core->recent[size].type  = type;
+  core->recent[size].port  = port;
+  core->recent[size].ip    = ip;
+
+  core->recent[size].left  = NULL;
+  core->recent[size].right = NULL;
+
+  if (!newRoot)
+  {
+    if (direction == LEFT)
+      linkedFrom->left  = &core->recent[size];
+    else
+      linkedFrom->right = &core->recent[size];
+  }
+
+  core->recentSize = size + 1;
+
+  // If the table is now full, perform the switch
+
+  if (core->recentSize == core->recentMaxSize)
+  {
+    // Aim for ten minutes' worth: (count * 10 * 60) / seconds. Bursts must
+    // not make the table enormous, nor silence tiny
+
+    ref->gnet.stats.core.r_estimation = 10 * 60;
+
+    seconds = (Time_Monotonic() - core->recentStartTime) / 100;
+
+    if (seconds < 1)
+      seconds = 1;
+
+    size = core->recentMaxSize * (10 * 60) / seconds;
+
+    if (size < CORE_STARTSIZE)
+      size = CORE_STARTSIZE;
+
+    if (size > CORE_MAXSIZE)
+      size = CORE_MAXSIZE;
+
+    coreSwitch(size);
+  }
+
+  // Update the stats
+  statsCoreIncrement();
+}
+
+void coreDump()
+{
+  // Dump the core to stdout
+
+  int i;
+  struct coreTable *entry;
+  char string[33];
+
+  printf("--[recent]--\n");
+
+  for (i = 0; i < ref->gnet.core.recentSize; i++)
+  {
+    entry = &ref->gnet.core.recent[i];
+
+    stringToHexString(&entry->id, string);
+
+    printf("%p %3d %s %3d %3d %3d L%p R%p\n",
+           entry, i, string, entry->type, entry->port, entry->ip,
+           entry->left, entry->right);
+  }
+
+  printf("--[full]--\n");
+
+  for (i = 0; i < ref->gnet.core.fullMaxSize; i++)
+  {
+    entry = &ref->gnet.core.full[i];
+
+    stringToHexString(&entry->id, string);
+
+    printf("%p %3d %s %3d %3d %3d L%p R%p\n",
+           entry, i, string, entry->type, entry->port, entry->ip,
+           entry->left, entry->right);
+  }
+}
+
+#endif

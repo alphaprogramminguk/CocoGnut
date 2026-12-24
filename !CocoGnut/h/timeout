@@ -1,0 +1,3 @@
+extern void timeoutSet(int type, int num, int delay);
+extern void timeoutReset(int type, int num);
+extern int  timeoutCheck(int type, int num);

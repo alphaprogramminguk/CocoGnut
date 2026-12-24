@@ -1,0 +1,11 @@
+extern void filestoreScanDir(char *location);
+extern void filestoreCreate(void);
+extern void setupFilestore(void);
+extern void filestoreCheckQuery(int num, const struct wireHeader *head,
+                                const struct wireQuery *query);
+extern int filestoreInsertFile(filing_fulldirentry *entry, int dirnum,
+                               int *filenum);
+extern struct file *filestoreFileInfo(int index);
+extern struct dir *filestoreDirInfo(int index);
+extern void filestoreClear(void);
+extern void filestoreFreeFile(struct file *file);

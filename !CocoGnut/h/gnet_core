@@ -1,0 +1,8 @@
+extern void coreInit(void);
+extern void coreSwitch(int newsize);
+extern int coreSearch(const struct gnet_id *id, short type,
+                      struct coreTable **position,
+                      struct coreTable **recentPos, char *recentDir);
+extern void coreInsert(struct coreTable *linkedFrom, char direction,
+                       const struct gnet_id *id, short type, int port, int ip);
+extern void coreDump(void);

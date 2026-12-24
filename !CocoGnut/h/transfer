@@ -1,0 +1,10 @@
+extern void transferCloseConnection(int num, char reason[], int enqueue,
+                                    int type);
+extern void transferConnectionPoll(int num, int type);
+extern void transferProgress(int num, int type, unsigned int done,
+                             unsigned int total);
+extern void clearTransfers(char aborted, int type);
+extern void transferSecondPoll(void);
+extern void closeAllTransfers(void);
+extern int  transferSendData(int num, char buf[], int length, int type,
+                             char ignoreFull);

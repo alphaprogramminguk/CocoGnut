@@ -1,0 +1,2 @@
+# RISC OS sources are Latin-1 with RISC OS filetypes in the names: never convert
+* -text

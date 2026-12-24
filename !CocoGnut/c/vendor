@@ -1,0 +1,163 @@
+// CocoGnut Vendor Message support
+
+#include "cocognut.h"
+
+#ifdef ENABLE_VENDOR
+
+#include "vendor.h"
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gnet_route.h"
+#include "security.h"
+
+                       ///////////////////////////////
+                       // RECEIVING Vendor Messages //
+                       ///////////////////////////////
+
+void vendorReceived(int num, struct wireReader *body)
+{
+  // A vendor message has just been received
+
+  struct wireVendor vendor;
+
+  // Ensure that it is not too small
+
+  if (!wireReadVendor(body, &vendor))
+  {
+    debug(DEBUG_GNET, DEBUG_WARNING, "Vendor (%d): Invalid descriptor " \
+          "received (too small)\n", num);
+    return;
+  }
+
+  // Ensure that the Vendor-Message: HTTP header has been previously sent
+
+  if (ref->gnet.array[num].capabilities.vendor == 0)
+  {
+    gnetMessageNotNegotiated(DESCRIPTOR_VENDOR, num);
+    return;
+  }
+
+  debug(DEBUG_GNET, DEBUG_DATAHEADER, "Vendor (%d): Received message " \
+        "%s/%dv%d\n", num, vendor.vendor, vendor.message, vendor.version);
+
+  // The null message with a null vendor lists what is supported
+
+  if (vendor.vendor[0] != 0 || vendor.message != 0 || vendor.version != 0)
+  {
+    debug(DEBUG_GNET, DEBUG_AUTOACTION, "Vendor (%d): Unsupported - " \
+          "discarded\n", num);
+    return;
+  }
+
+  vendorReceivedNull(num, body);
+
+  // If we're checking the firewall status, send a TCP connectback
+  // message
+
+  if (ref->gnet.firewallChecking &&
+      ref->gnet.firewallRequestsTCP < FIREWALL_MAXREQUESTSTCP &&
+      ref->gnet.array[num].capabilities.bear7 >= 1)
+  {
+    vendorSendConnectbackTCP(num);
+    ref->gnet.firewallRequestsTCP++;
+  }
+}
+
+void vendorReceivedNull(int num, struct wireReader *body)
+{
+  // The 'Messages Supported' Vendor Message was received. This tells
+  // us all messages that are supported by the servent in question.
+
+  int                      count, i;
+  struct wireVendor        vendor;
+  struct gnet_capabilities *capabilities;
+
+  capabilities = &ref->gnet.array[num].capabilities;
+  count        = wireRead16(body);
+
+  for (i = 0; i < count && wireReadVendor(body, &vendor); i++)
+  {
+    debug(DEBUG_GNET, DEBUG_DATAHEADER, "Vendor (%d): null: Supported - " \
+          "%s/%dv%d\n", num, vendor.vendor, vendor.message, vendor.version);
+
+    // Add capabilities we care about: TCP and UDP Connect Back
+
+    if (vendor.message == 7 && strcmp(vendor.vendor, "BEAR") == 0)
+      capabilities->bear7 = max(capabilities->bear7, vendor.version);
+
+    if (vendor.message == 7 && strcmp(vendor.vendor, "GTKG") == 0)
+      capabilities->gtkg7 = max(capabilities->gtkg7, vendor.version);
+  }
+}
+
+                        /////////////////////////////
+                        // SENDING Vendor Messages //
+                        /////////////////////////////
+
+static void vendorSend(int num, int type, const char vendor[4], int message,
+                       int version, int value)
+{
+  // Both of the messages we send have a single 16-bit value
+
+  struct gnet_id    id = header();
+  struct wireWriter w;
+  char              packet[WIRE_HEADER + 10];
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &id, type, 1, 0);
+  wireWriteBytes(&w, vendor, 4);
+  wireWrite16(&w, message);
+  wireWrite16(&w, version);
+  wireWrite16(&w, value);
+  sendMessage(num, &w);
+}
+
+void vendorSendNull(int num)
+{
+  // Send CocoGnut's 'Messages Supported' Vendor Message (there are none)
+
+  vendorSend(num, DESCRIPTOR_VENDORSTD, "\0\0\0\0", 0, 0, 0);
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "Vendor (%d): Sent null Vendor-" \
+        "Message\n", num);
+}
+
+void vendorSendConnectbackTCP(int num)
+{
+  // Send BEAR/7v1 (TCP Connect Back), with the port to connect to
+
+  vendorSend(num, DESCRIPTOR_VENDOR, "BEAR", 7, 1, ref->gnet.port);
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "Vendor (%d): Sent BEAR/7v1 Vendor-" \
+        "Message\n", num);
+}
+
+void vendorSendConnectbackTCPToMany(int max)
+{
+  // Sends the TCP Connectback message to up to max active connections
+
+  int i, sentTo = 0;
+  struct gnet *slot;
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "Vendor: Sending Connectback " \
+        "TCP message to up to %d connections.\n", max);
+
+  for (i = 0; i < MAX_GNETS; i++)
+  {
+    slot = &ref->gnet.array[i];
+
+    if (slot->status == STATUS_CONNECTED &&
+        slot->binary == BINARY_YES &&
+        slot->capabilities.bear7 >= 1)
+    {
+      vendorSendConnectbackTCP(i);
+      ref->gnet.firewallRequestsTCP++;
+      sentTo++;
+
+      if (sentTo >= max)
+        break;
+    }
+  }
+}
+
+#endif

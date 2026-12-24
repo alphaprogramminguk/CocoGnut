@@ -1,0 +1,170 @@
+/* Gnutella messages, decoded from and encoded to bytes.
+
+   Network data is never overlaid with a struct: every field is fetched by a
+   reader that knows where the message ends, so alignment, byte order and
+   short messages are dealt with here and nowhere else. Nothing in this file
+   needs RISC OS; cross/test_wire.c runs it on any machine.
+
+   IP addresses are ints holding the four bytes in network order. */
+
+#ifndef COCOGNUT_WIRE_H
+#define COCOGNUT_WIRE_H
+
+struct gnet_id
+  {
+    unsigned char bytes[16];
+  };
+
+/* Reading past the end returns zeroes and sets 'bad', so a whole message can
+   be read and checked once */
+
+struct wireReader
+  {
+    const unsigned char *data;
+    int length;
+    int pos;
+    int bad;
+  };
+
+/* Likewise, 'bad' is set if something did not fit */
+
+struct wireWriter
+  {
+    unsigned char *data;
+    int size;
+    int length;
+    int bad;
+  };
+
+#define WIRE_HEADER      23
+#define WIRE_MAX_PAYLOAD 65536 /* What other servents allow */
+#define WIRE_SHA1        33    /* Base 32 text, and a NUL */
+
+struct wireHeader
+  {
+    struct gnet_id id;
+    int            type;
+    int            ttl;
+    int            hops;
+    int            length;     /* Of the payload */
+  };
+
+struct wirePong
+  {
+    int          port;
+    int          ip;
+    unsigned int files;
+    unsigned int kb;
+  };
+
+struct wireBye
+  {
+    int  code;
+    char text[64];
+  };
+
+struct wireQuery
+  {
+    int        flags;         /* Once the minimum speed */
+    const char *text;
+    char       sha1[WIRE_SHA1]; /* "" unless a file is wanted by its hash */
+  };
+
+struct wirePush
+  {
+    struct gnet_id servent;
+    unsigned int   index;
+    int            ip;
+    int            port;
+  };
+
+struct wireVendor
+  {
+    char vendor[5];
+    int  message;
+    int  version;
+  };
+
+struct wireHits
+  {
+    int            count;
+    int            port;
+    int            ip;
+    unsigned int   speed;
+    char           vendor[5];
+    int            push;      /* 1 yes, 0 no, -1 not stated */
+    int            busy;      /* Likewise */
+    struct gnet_id servent;
+    struct wireReader results; /* For wireReadHit */
+  };
+
+struct wireHit
+  {
+    unsigned int index;
+    long long    size;
+    const char   *name;        /* UTF-8, or whatever was sent */
+    char         info[64];    /* Text such as "128 kbps", or "" */
+    char         sha1[WIRE_SHA1];
+  };
+
+struct wireHost
+  {
+    int ip;
+    int port;
+  };
+
+extern void wireReaderInit(struct wireReader *r, const void *data, int length);
+extern unsigned int wireRead8(struct wireReader *r);
+extern unsigned int wireRead16(struct wireReader *r);
+extern unsigned int wireRead32(struct wireReader *r);
+extern int wireReadIP(struct wireReader *r);
+extern void wireReadBytes(struct wireReader *r, void *out, int length);
+extern const char *wireReadString(struct wireReader *r);
+
+/* These return FALSE if the message is malformed */
+
+extern int wireReadHeader(struct wireReader *r, struct wireHeader *header);
+extern int wireReadPong(struct wireReader *r, struct wirePong *pong);
+extern int wireReadBye(struct wireReader *r, struct wireBye *bye);
+extern int wireReadQuery(struct wireReader *r, struct wireQuery *query);
+extern int wireReadPush(struct wireReader *r, struct wirePush *push);
+extern int wireReadVendor(struct wireReader *r, struct wireVendor *vendor);
+extern int wireReadHits(struct wireReader *r, struct wireHits *hits);
+extern int wireReadHit(struct wireReader *results, struct wireHit *hit);
+
+/* Hosts in the pong of a UDP host cache. Returns how many, or -1 if this is
+   not a pong with the given ID */
+extern int wireReadHosts(const void *message, int length,
+                         const struct gnet_id *id,
+                         struct wireHost hosts[], int max);
+
+/* Finds an extension in a GGEP block and decodes its value into out. Returns
+   the length of the value, or -1 */
+extern int wireGgepFind(const void *block, int length, const char *id,
+                        void *out, int size);
+
+extern void wireWriterInit(struct wireWriter *w, void *data, int size);
+extern void wireWrite8(struct wireWriter *w, unsigned int value);
+extern void wireWrite16(struct wireWriter *w, unsigned int value);
+extern void wireWrite32(struct wireWriter *w, unsigned int value);
+extern void wireWriteIP(struct wireWriter *w, int ip);
+extern void wireWriteBytes(struct wireWriter *w, const void *data, int length);
+extern void wireWriteString(struct wireWriter *w, const char *string);
+extern void wirePrintf(struct wireWriter *w, const char *format, ...);
+
+/* wireFinish fills in the payload length and returns the length of the whole
+   message, or -1 if it did not fit */
+extern void wireWriteHeader(struct wireWriter *w, const struct gnet_id *id,
+                            int type, int ttl, int hops);
+extern int wireFinish(struct wireWriter *w);
+
+/* Reads "1.2.3.4" or "1.2.3.4:5678". Returns the characters used, 0 if it is
+   not an address. The port is left alone if there is none. */
+extern int wireParseAddress(const char *text, int *ip, int *port);
+extern int wirePublicAddress(int ip, int port);
+
+/* Base 32 text of 20 raw bytes; and checking and copying such a text */
+extern void wireSha1Text(const unsigned char raw[20], char out[WIRE_SHA1]);
+extern int wireCopySha1(char out[WIRE_SHA1], const char *in, int length);
+
+#endif

@@ -1,0 +1,499 @@
+// Gnutellanet routing functions
+
+#include "cocognut.h"
+#include "gnet_route.h"
+
+#include "connection_lib.h"
+#include "gui_main.h"
+#include "gui_monitor.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "gnet_con_init.h"
+#include "search.h"
+#include "stats.h"
+#include "filestore.h"
+#include "timeout.h"
+#include "transfer.h"
+#include "upload.h"
+#include "security.h"
+#include "qrp.h"
+
+                        ///////////////////////////
+                        ///  General functions  ///
+                        ///////////////////////////
+
+void incrementSent(struct gnet *slot)
+{
+  slot->sent++;
+}
+
+struct gnet_id header(void)
+{
+  // Generates a random message ID
+
+  struct gnet_id id;
+
+  randomBytes(&id, sizeof(id));
+
+  // However, the 0.6 protocol requires byte 8 to be all 1s, and byte 15 to
+  // be all zeroes
+
+  id.bytes[8]  = 0xFF;
+  id.bytes[15] = 0x00;
+
+  return id;
+}
+
+                        ///////////////////////////
+                        /// Ping/Pong functions ///
+                        ///////////////////////////
+
+
+// Received a ping request
+
+void receivedPing(int num, const struct wireHeader *ping)
+{
+  statsIncrement(IN, DESCRIPTOR_PING);
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+        "*Ping* TTL = %d, Hops = %d\n", ping->ttl, ping->hops);
+
+  // Ultrapeers use these to see if we are alive and to learn our address.
+  // Other pings are not for leaves
+
+  if (ping->hops <= 1)
+    sendMyPong(num, ping);
+}
+
+
+// Received a pong request
+
+void receivedPong(int num, struct wireReader *body)
+{
+  struct wirePong pong;
+
+  statsIncrement(IN, DESCRIPTOR_PONG);
+
+  if (!wireReadPong(body, &pong))
+    return;
+
+  addTry(pong.ip, pong.port, LEGACY);
+}
+
+                        ///////////////////////////
+                        ///    Bye functions    ///
+                        ///////////////////////////
+
+
+void errorCodeToString(int errorcode, char *string)
+{
+  switch (errorcode)
+  {
+    case 200:
+      strcpy(string, "Servent shutdown");
+      break;
+
+    case 201:
+      strcpy(string, "User manual removal");
+      break;
+
+    case 202:
+      strcpy(string, "Local node preferred");
+      break;
+
+    case 203:
+      strcpy(string, "User timeout expired");
+      break;
+
+    case 299:
+      strcpy(string, "Generic user-side");
+      break;
+
+    case 400:
+      strcpy(string, "Message too large");
+      break;
+
+    case 401:
+      strcpy(string, "Too many dups");
+      break;
+
+    case 402:
+      strcpy(string, "Improper queries");
+      break;
+
+    case 403:
+      strcpy(string, "Too high TTL");
+      break;
+
+    case 404:
+      strcpy(string, "Too many unknown messages");
+      break;
+
+    case 405:
+      strcpy(string, "Inactivity timeout");
+      break;
+
+    case 406:
+      strcpy(string, "Did not reply to ping");
+      break;
+
+    case 407:
+      strcpy(string, "Not sharing enough");
+      break;
+
+    case 408:
+      strcpy(string, "Sent TTL=0");
+      break;
+
+    case 409:
+      strcpy(string, "Too many errors");
+      break;
+
+    case 410:
+      strcpy(string, "Excessive messages");
+      break;
+
+    case 411:
+      strcpy(string, "Invalid payload");
+      break;
+
+    case 412:
+      strcpy(string, "Security violation");
+      break;
+
+    case 499:
+      strcpy(string, "Generic peer-side error");
+      break;
+
+    case 500:
+      strcpy(string, "Internal error");
+      break;
+
+    case 501:
+      strcpy(string, "Lost sync");
+      break;
+
+    case 502:
+      strcpy(string, "Send queue full");
+      break;
+
+    case 503:
+      strcpy(string, "Busy");
+      break;
+
+    case 599:
+      strcpy(string, "Generic server-side error");
+      break;
+
+    default:
+      if (errorcode >= 500 && errorcode < 600)
+        strcpy(string, "Internal Error");
+      else if (errorcode >= 400 && errorcode < 500)
+        strcpy(string, "User Error");
+      else if (errorcode >= 200 && errorcode < 300)
+        strcpy(string, "Closed");
+      else
+        strcpy(string, "Unknown");
+      break;
+  }
+}
+
+
+// Received a bye packet
+
+void receivedBye(int num, struct wireReader *body)
+{
+  struct wireBye bye;
+  char           errortext[80];
+
+  statsIncrement(IN, DESCRIPTOR_BYE);
+
+  if (!wireReadBye(body, &bye))
+    strcpy(bye.text, "Bye");
+  else if (bye.text[0] == 0)
+    errorCodeToString(bye.code, bye.text);
+
+  snprintf(errortext, sizeof(errortext), "%d %s", bye.code, bye.text);
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "*Bye* %s\n", errortext);
+
+  closeConnection(num, errortext);
+}
+
+                        ///////////////////////////
+                        /// Query/Hit functions ///
+                        ///////////////////////////
+
+
+// Received a query request
+
+void receivedQuery(int num, const struct wireHeader *head,
+                   struct wireReader *body)
+{
+  struct wireQuery query;
+
+  statsIncrement(IN, DESCRIPTOR_QUERY);
+
+  if (!wireReadQuery(body, &query))
+    return;
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+        "*Query* TTL = %d, Hops = %d, Query: %s\n",
+        head->ttl, head->hops, query.text);
+
+  // The same query may come from more than one Ultrapeer
+
+  if (checkDupAndInsert(&head->id, DESCRIPTOR_QUERY,
+                        ref->gnet.array[num].ip, ref->gnet.array[num].port))
+    return;
+
+  // Check against our filestore whether we have the file or not
+
+  #ifdef ENABLE_FILESTORE
+    filestoreCheckQuery(num, head, &query);
+  #endif
+
+  monitorNewEntry((char *)query.text);
+}
+
+
+// Received a QueryHit request
+
+void receivedQueryHit(int num, const struct wireHeader *head,
+                      struct wireReader *body)
+{
+  struct wireHits hits;
+
+  statsIncrement(IN, DESCRIPTOR_QUERYHIT);
+
+  if (!wireReadHits(body, &hits))
+  {
+    debug(DEBUG_GNET, DEBUG_WARNING, "*QueryHit* Malformed (%d)\n", num);
+    ref->gnet.array[num].dropped++;
+    return;
+  }
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+        "*QueryHit* TTL = %d, Hops = %d, Hits %d, port %d\n",
+        head->ttl, head->hops, hits.count, hits.port);
+
+  // A push for this servent must go back the way its hits came
+
+  coreSetRoute(&hits.servent, NONDESCRIPTOR_SERVENTID,
+               ref->gnet.array[num].ip, ref->gnet.array[num].port);
+
+  queryHitReturned(&head->id, &hits);
+}
+
+void receivedPush(int num, struct wireReader *body)
+{
+  struct wirePush push;
+  char            iptext[16];
+
+  statsIncrement(IN, DESCRIPTOR_PUSH);
+
+  if (!wireReadPush(body, &push))
+    return;
+
+  getHostname(push.ip, iptext);
+
+  debug(DEBUG_GNET, DEBUG_DATAHEADER, "*Push* IP %s, port %d, index %d\n",
+        iptext, push.port, push.index);
+
+  // As a leaf, we have nobody else to pass it on to. Never connect to a
+  // local address just because somebody says so
+
+  if (memcmp(&push.servent, &ref->gnet.serventid,
+             sizeof(struct gnet_id)) == 0 &&
+      wirePublicAddress(push.ip, push.port))
+    uploadPushReceived(push.ip, iptext, push.port, push.index);
+}
+
+                         /////////////////////////
+                         /// Sending functions ///
+                         /////////////////////////
+
+void sendPing(int num, int ttl)
+{
+  struct gnet_id    id = header();
+  struct wireWriter w;
+  char              packet[WIRE_HEADER];
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &id, DESCRIPTOR_PING, ttl, 0);
+
+  if (sendMessage(num, &w))
+    statsIncrement(OUT, DESCRIPTOR_PING);
+}
+
+void sendMyPong(int num, const struct wireHeader *ping)
+{
+  struct wireWriter w;
+  char              packet[WIRE_HEADER + 14];
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &ping->id, DESCRIPTOR_PONG, ping->hops + 1, 0);
+
+  wireWrite16(&w, ref->gnet.port);
+  wireWriteIP(&w, ref->gnet.settings.ip);
+
+  #ifdef ENABLE_FILESTORE
+    wireWrite32(&w, ref->gnet.filestore.entries);
+    wireWrite32(&w, ref->gnet.filestore.shared_kbytes);
+  #else
+    wireWrite32(&w, 0);
+    wireWrite32(&w, 0);
+  #endif
+
+  if (sendMessage(num, &w))
+    statsIncrement(OUT, DESCRIPTOR_PONG);
+}
+
+void sendQuery(int num, int connection)
+{
+  struct search     *search;
+  struct wireWriter w;
+  char              packet[1024], *text;
+
+  search = &ref->gnet.search[num];
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &search->messageid, DESCRIPTOR_QUERY, TTL_DEFAULT, 0);
+
+  // This was once the minimum speed, and is now flags: this is a modern
+  // query, and we cannot be connected to (so others in that position need
+  // not reply)
+
+  wireWrite8(&w, ref->gnet.firewalled ? 0xC0 : 0x80);
+  wireWrite8(&w, 0);
+
+  text = charsetToUTF8(search->searchtext);
+
+  if (text == NULL)
+    return;
+
+  wireWriteString(&w, text);
+  free(text);
+
+  if (sendMessage(connection, &w))
+    statsIncrement(OUT, DESCRIPTOR_QUERY);
+}
+
+void sendPush(int num)
+{
+  // Sends a push request for a certain download
+
+  int               outConnection, ip, port;
+  struct gnet_id    id = header();
+  struct wireWriter w;
+  struct download   *download;
+  char              packet[WIRE_HEADER + 26];
+
+  download = &ref->gnet.download[num];
+
+  if (!ref->gnet.settings.allow_incoming || ref->gnet.port == 0)
+  {
+    // The other end would have to connect to us
+
+    transferCloseConnection(num, "Both are firewalled", FALSE,
+                            ICON_DOWNLOADS);
+    return;
+  }
+
+  // Check that we know what connection to send this push down
+
+  outConnection = -1;
+
+  if (coreGetRoute(&download->serventid, NONDESCRIPTOR_SERVENTID, &ip,
+                   &port))
+    outConnection = getConnectionFromIPPort(ip, port);
+
+  if (outConnection == -1)
+  {
+    debug(DEBUG_GNET, DEBUG_FAIL, "Push route lost on %d\n", num);
+    transferCloseConnection(num, "Push route lost", FALSE, ICON_DOWNLOADS);
+    return;
+  }
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION,
+        "This push will be sent to connection %d\n", outConnection);
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &id, DESCRIPTOR_PUSH, TTL_MAX, 0);
+  wireWriteBytes(&w, &download->serventid, sizeof(struct gnet_id));
+  wireWrite32(&w, download->index);
+  wireWriteIP(&w, ref->gnet.settings.ip);
+  wireWrite16(&w, ref->gnet.port);
+
+  if (sendMessage(outConnection, &w))
+    statsIncrement(OUT, DESCRIPTOR_PUSH);
+
+  setDownloadStatusText(num, "Push sent");
+
+  download->status = STATUS_PUSHSENT;
+  timeoutSet(ICON_DOWNLOADS, num, TIMEOUT_TRANS_CONNECT);
+}
+
+#ifdef ENABLE_QRP
+
+#define QRP_FRAGMENT 4096
+
+void sendQRPTable(int num)
+{
+  // Called from QueryQueue normally to send the entire QRP table
+  // down an established Ultrapeer connection, so that it only sends us
+  // queries that we may be able to answer
+
+  int               length, part, parts, size;
+  char              *table;
+  static char       packet[WIRE_HEADER + 5 + QRP_FRAGMENT];
+  struct wireWriter w;
+  struct gnet_id    id;
+
+  length = qrpGetPatch(num, &table);
+
+  if (length < 0)
+  {
+    // Could not allocate memory or compress the table
+
+    debug(DEBUG_GNET, DEBUG_WARNING, "Could not send QRP table (%d)\n",
+          length);
+    return;
+  }
+
+  // RESET message: table length, and value for infinity
+
+  id = header();
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &id, DESCRIPTOR_QRP, 1, 0);
+  wireWrite8(&w, 0);
+  wireWrite32(&w, 1 << ref->gnet.qrp.bits);
+  wireWrite8(&w, QRP_INFINITY);
+  sendMessage(num, &w);
+
+  // PATCH messages: number, count, compressor (zlib) and bits per entry
+
+  parts = (length + QRP_FRAGMENT - 1) / QRP_FRAGMENT;
+
+  for (part = 0; part < parts && parts <= 255; part++)
+  {
+    size = length - part * QRP_FRAGMENT;
+
+    if (size > QRP_FRAGMENT)
+      size = QRP_FRAGMENT;
+
+    id = header();
+    wireWriterInit(&w, packet, sizeof(packet));
+    wireWriteHeader(&w, &id, DESCRIPTOR_QRP, 1, 0);
+    wireWrite8(&w, 1);
+    wireWrite8(&w, part + 1);
+    wireWrite8(&w, parts);
+    wireWrite8(&w, 1);
+    wireWrite8(&w, 4);
+    wireWriteBytes(&w, table + part * QRP_FRAGMENT, size);
+    sendMessage(num, &w);
+  }
+
+  free(table);
+}
+#endif

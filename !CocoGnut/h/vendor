@@ -1,0 +1,5 @@
+extern void vendorReceived(int num, struct wireReader *body);
+extern void vendorReceivedNull(int num, struct wireReader *body);
+extern void vendorSendNull(int num);
+extern void vendorSendConnectbackTCP(int num);
+extern void vendorSendConnectbackTCPToMany(int max);

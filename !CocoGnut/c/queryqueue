@@ -1,0 +1,188 @@
+// Query Queue functions
+
+#include "cocognut.h"
+#include "queryqueue.h"
+
+#include "gnet_route.h"
+
+void queryQueueUpdateNextTime(int num)
+{
+  // Updates the nextQueueTime to the real nextQueueTime
+
+  unsigned int i, searches, earliest;
+  struct gnet *slot;
+
+  slot     = &ref->gnet.array[num];
+  searches = ref->gnet.searches;
+
+  // Do not forget the QRP table
+
+  earliest = slot->queueTimes[SEARCH_ENTRIES];
+
+  for (i = 0; i < searches; i++)
+  {
+    if (slot->queueTimes[i] < earliest)
+      earliest = slot->queueTimes[i];
+  }
+
+  slot->nextQueueTime = earliest;
+}
+
+void queryQueueCheck(int num)
+{
+  // Checks to see whether we need to send a query down this connection
+
+  unsigned int time, i, searches;
+  struct gnet  *slot;
+
+  time = Time_Monotonic();
+  slot = &ref->gnet.array[num];
+
+  // debug(DEBUG_GNET, DEBUG_WORKINGS, "Checking query queue at %d: %d\n", time, slot->nextQueueTime);
+
+  // We need a fully established Gnutella connection. GWebCaches look like
+  // one, but have no business knowing the searches
+
+  if (slot->binary != BINARY_YES || slot->type == GNET_GWEBCACHE)
+    return;
+
+  if (slot->nextQueueTime == 0)
+    // There are no queries to send
+    return;
+
+  if (slot->nextQueueTime <= time)
+  {
+    // There is a query to send. Let's find out what one(s):
+
+    debug(DEBUG_GNET, DEBUG_WORKINGS, "There is a new query to send\n");
+
+    searches = ref->gnet.searches;
+
+    for (i = 0; i < searches; i++)
+    {
+      if (slot->queueTimes[i] <= time)
+      {
+        // This search needs to be sent out
+
+        sendQuery(i, num);
+
+        // Update the time this will next be sent
+
+        slot->queueTimes[i] = time + (ref->gnet.settings.queryDelay * 100);
+      }
+    }
+
+    // Check if any special entries need to be checked
+
+    #ifdef ENABLE_QRP
+      for (i = SEARCH_ENTRIES; i <= SEARCH_ENTRIES; i++)
+      {
+        if (slot->queueTimes[i] <= time)
+        {
+          // Special entry for the QRP table, never send again
+
+          sendQRPTable(num);
+
+          slot->queueTimes[i] = 0x70000000;
+        }
+      }
+    #endif
+
+    // Now we need to update nextQueueTime
+
+    queryQueueUpdateNextTime(num);
+  }
+}
+
+void queryQueueAdd(int searchnum)
+{
+  // Adds this query to all the present connections' queues
+
+  // NB: We send immediately, but when we eventually record connected time,
+  // we should send after a few seconds delay
+
+  int         i, arraysize, time;
+  struct gnet *slot;
+
+  time      = Time_Monotonic();
+  arraysize = ref->gnet.gnetarraysize;
+
+  for (i = 0; i < arraysize; i++)
+  {
+    slot = &ref->gnet.array[i];
+
+    if (slot->status == STATUS_CONNECTED &&
+        slot->binary == BINARY_YES &&
+        slot->type   != GNET_GWEBCACHE)
+    {
+      // Active connection - add queue data
+
+      slot->queueTimes[searchnum] = time;
+
+      // Update nextQueueTime
+
+      queryQueueUpdateNextTime(i);
+    }
+  }
+}
+
+void queryQueueNewConnection(int connection)
+{
+  // Adds all queries to the queue for a new connection. If we have an
+  // Ultrapeer connection, we make sure we put an entry in for
+  // queueTimes[SEARCH_ENTRIES] because this is a special entry to
+  // send the QRP table.
+
+  int         i, searches, time;
+  struct gnet *slot;
+
+  searches = ref->gnet.searches;
+  slot     = &ref->gnet.array[connection];
+
+  // errorReport(0, "Called for new connection");
+
+  // Next time to send a query
+
+  time     = Time_Monotonic() +
+             (ref->gnet.settings.initQueryDelay * 100);
+
+  for (i = 0; i < searches; i++)
+  {
+    slot->queueTimes[i]  = time;
+    time                += (ref->gnet.settings.initQueryDelay * 100);
+  }
+
+  // Queue the QRP table for sending (in three seconds)
+
+  if (slot->peerType == ULTRAPEER &&
+      slot->capabilities.qrp >  0)
+  {
+    slot->queueTimes[SEARCH_ENTRIES] = Time_Monotonic() + 300;
+  }
+  else
+    slot->queueTimes[SEARCH_ENTRIES] = 0x7FFFFFFF;
+
+  queryQueueUpdateNextTime(connection);
+}
+
+void queryQueueSearchRemoved(int searchnum)
+{
+  // Called when searches are removed. We have to change all the queue
+  // places down one when this occurs
+
+  int i, j, searches;
+
+  searches = ref->gnet.searches;
+
+  for (i = 0; i < MAX_GNETS; i++)
+  {
+    for (j = searchnum; j < searches - 1; j++)
+    {
+      ref->gnet.array[i].queueTimes[j] = ref->gnet.array[i].queueTimes[j+1];
+    }
+
+    // Update the next queue time because this may have changed
+
+    queryQueueUpdateNextTime(i);
+  }
+}

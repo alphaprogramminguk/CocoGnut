@@ -1,0 +1,3 @@
+extern void helpReply(event_pollblock *request, const char *string, ...);
+extern void helpRequestList(event_pollblock *event, int type);
+extern void helpRequest(event_pollblock *event);

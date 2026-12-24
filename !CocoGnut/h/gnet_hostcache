@@ -1,0 +1,13 @@
+extern void getTriesData(struct try **try, int **tries, int mode);
+extern void loadHostCaches(void);
+extern int triesAvailable(void);
+extern int getTry(struct try *out);
+extern int addTry(int ip, int port, int mode);
+extern void updateHostcacheStatusText(int mode);
+extern void removeTry(int ip, int port);
+extern int hostCacheData(const char data[], int mode);
+extern void saveTry(char *filename, int tries, struct try *try);
+extern void saveTries(void);
+extern void gnetMaxValue(int value);
+extern void gnetMinValue(int value);
+extern void gnetUltraValue(int value);

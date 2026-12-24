@@ -1,0 +1,17 @@
+extern void sendFail(int num, int code, char errortext[]);
+extern void sendInit(int num, int type);
+extern void gnetHandshakeSuccessful(int num);
+extern void sendOK(int num);
+extern void getOurIPAddressFromSocket(int socket);
+extern void connectedSocket(int num);
+extern int newConnection(struct gnet_c *gnet, char priority);
+extern void cazEgg(int num);
+extern void notImplemented(int num);
+extern void HTTPError(int socket, char text[]);
+extern int httpHasWord(const char *list, const char *word);
+extern int httpVersionHeader(const char *string, int multiplier);
+extern int analyseHTTPHeader(const char line[], char *output, int size);
+extern void processHeader(int num, char line[], int type);
+extern int incomingConnection(int socket);
+extern int newTry(void);
+extern int acceptableIP(int ipbytes, int port);

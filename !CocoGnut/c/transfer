@@ -1,0 +1,282 @@
+// CocoGnut abstracted downloading/uploading functions
+
+#include "cocognut.h"
+#include "transfer.h"
+
+#include "connection_lib.h"
+#include "poll_handler.h"
+#include "gnet_con_init.h"
+#include "upload.h"
+#include "download.h"
+#include "timeout.h"
+#include "gui_main.h"
+
+void transferCloseConnection(int num, char reason[], int enqueue, int type)
+{
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+      downloadCloseConnection(num, reason, enqueue);
+      break;
+
+    case ICON_UPLOADS:
+      uploadCloseConnection(num, reason);
+      break;
+  }
+}
+
+static int transferStatusNow(int num, int type)
+{
+  return type == ICON_DOWNLOADS ? ref->gnet.download[num].status
+                                : ref->gnet.upload[num].status;
+}
+
+static void transferLost(int num, int type)
+{
+  char reason[64];
+
+  snprintf(reason, sizeof(reason), "Connection closed (%s)",
+           socketGetError());
+  transferCloseConnection(num, reason, TRUE, type);
+}
+
+void transferProgress(int num, int type, unsigned int done,
+                      unsigned int total)
+{
+  // Shows progress such as "12.3%, 4.5MB"
+
+  char sizestring[16], text[64];
+
+  shortenedStringFromInt(done, sizestring, TRUE);
+
+  snprintf(text, sizeof(text), "%.1f%%, %sB",
+           total > 0 ? done * 100.0 / total : 100.0, sizestring);
+  setTransferStatusText(num, text, type);
+}
+
+#define READS_PER_POLL 8 // So a fast transfer cannot stop the desktop
+
+void transferConnectionPoll(int num, int type)
+{
+  int         length, bufStatus, socket, binary, i;
+  static char buf[MAX_LINE];
+
+  if (type == ICON_DOWNLOADS)
+  {
+    socket = ref->gnet.download[num].socket;
+    binary = ref->gnet.download[num].binary;
+  }
+  else
+  {
+    socket = ref->gnet.upload[num].socket;
+    binary = ref->gnet.upload[num].binary;
+  }
+
+  if (binary == BINARY_YES)
+  {
+    for (i = 0; i < READS_PER_POLL; i++)
+    {
+      length = socketReadData(socket, buf, sizeof(buf));
+
+      if (length < 0)
+      {
+        transferLost(num, type);
+        return;
+      }
+
+      if (length == 0)
+      {
+        if (i == 0 && socketClosed(socket) > 0)
+        {
+          transferCloseConnection(num, "Connection closed", TRUE, type);
+          return;
+        }
+
+        break;
+      }
+
+      // Nobody has any more to say once we are uploading to them
+
+      if (type == ICON_DOWNLOADS)
+      {
+        timeoutReset(type, num);
+        downloadDecodeBinary(num, buf, length);
+
+        if (transferStatusNow(num, type) != STATUS_CONNECTED)
+          return;
+      }
+    }
+
+    if (type == ICON_UPLOADS)
+      uploadPoll(num);
+
+    return;
+  }
+
+  // Headers. The '1' means that LF is the terminator. The length includes a
+  // NUL, and any CR is still there
+
+  if (socketReadLine(socket, buf, sizeof(buf), 1, &bufStatus, &length) < 0)
+  {
+    transferLost(num, type);
+    return;
+  }
+
+  if (bufStatus == 0)
+  {
+    if (length != 0)
+      transferCloseConnection(num, "Line too long", TRUE, type);
+    else if (socketClosed(socket) > 0)
+      transferCloseConnection(num, "Connection closed", TRUE, type);
+
+    return;
+  }
+
+  length = strlen(buf);
+
+  if (length > 0 && buf[length - 1] == 13)
+    buf[length - 1] = 0;
+
+  debug(DEBUG_TRANSFER, DEBUG_DATAHEADER, "Transfer line (con %d): %s\n",
+        num, buf);
+
+  // The timeout is for all of the headers, not for each line, or a slow peer
+  // could keep its place for ever
+
+  processHeader(num, buf, type);
+}
+
+void clearTransfers(char aborted, int type)
+{
+  int total, i, status;
+
+  // C suppressor
+  total  = 0;
+  status = 0;
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+      total = MAX_DOWNLOADS;
+      break;
+
+    case ICON_UPLOADS:
+      total = MAX_UPLOADS;
+      break;
+  }
+
+  for (i = 0; i < total; i++)
+  {
+    switch (type)
+    {
+      case ICON_DOWNLOADS:
+        status = ref->gnet.download[i].status;
+        break;
+
+      case ICON_UPLOADS:
+        status = ref->gnet.upload[i].status;
+        break;
+    }
+
+    // Continue when we have an inactive transfer
+
+    if (status == STATUS_DOINGSODALL)
+      continue;
+
+    if ((status == STATUS_COMPLETED && !aborted) ||
+        (status == STATUS_STOPPED   &&  aborted) ||
+        (status == STATUS_DYING))
+    {
+      // Buglet here: If we clear dying connections, they could be for
+      // either completed or stopped downloads, but we just clear them
+      // regardless
+
+      switch (type)
+      {
+        case ICON_DOWNLOADS:
+          clearDownload(i);
+          break;
+
+        case ICON_UPLOADS:
+          clearUpload(i);
+          break;
+      }
+    }
+  }
+}
+
+void transferSecondPoll(void)
+{
+  // Transfer polls which need to be called every second or so
+
+  queuePoll();
+  uploadQueuePoll();
+}
+
+void closeAllTransfers(void)
+{
+  int i, status;
+
+  // Stop all downloads
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    status = ref->gnet.download[i].status;
+
+    if (status != STATUS_DOINGSODALL && status != STATUS_DYING)
+      transferCloseConnection(i, "Shutting Down", 0, ICON_DOWNLOADS);
+  }
+
+  // Stop all uploads
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    status = ref->gnet.upload[i].status;
+
+    if (status != STATUS_DOINGSODALL && status != STATUS_DYING)
+      transferCloseConnection(i, "Shutting Down", 0, ICON_UPLOADS);
+  }
+}
+
+int transferSendData(int num, char buf[], int length, int type,
+                     char ignoreFull)
+{
+  int  sent, socket;
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+      socket = ref->gnet.download[num].socket;
+      break;
+
+    case ICON_UPLOADS:
+      socket = ref->gnet.upload[num].socket;
+      break;
+
+    default:
+      errorReport(0, "Invalid transferSendData type");
+      return -1;
+      break;
+  }
+
+  debug   (DEBUG_TRANSFER, DEBUG_DATA, "Sending data:\n");
+  debugRaw(DEBUG_TRANSFER, DEBUG_DATA, buf, length);
+
+  sent = socketSendData(socket, buf, length);
+
+  if (sent < 0)
+  {
+    // An error has occurred
+
+    transferLost(num, type);
+  }
+  else if (sent != length)
+  {
+    // Didn't manage to send all the data - send queue full
+
+    if (!ignoreFull)
+      transferCloseConnection(num, "Send queue full", TRUE, type);
+  }
+
+  return sent;
+}

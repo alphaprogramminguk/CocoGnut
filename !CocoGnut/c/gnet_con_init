@@ -1,0 +1,794 @@
+// Gnutellanet connection initialisation
+
+#include "cocognut.h"
+#include "gnet_con_init.h"
+
+#include "connection_lib.h"
+#include "main.h"
+#include "gnet_hostcache.h"
+#include "gnet_main.h"
+#include "gui_main.h"
+#include "gnet_route.h"
+#include "queryqueue.h"
+#include "download.h"
+#include "upload.h"
+#include "search.h"
+#include "timeout.h"
+#include "vendor.h"
+#include "gwebcache.h"
+
+void sendFail(int num, int code, char errortext[])
+{
+  char              send[128];
+  struct wireWriter w;
+
+  wireWriterInit(&w, send, sizeof(send));
+  wirePrintf(&w, "GNUTELLA/0.6 %d %s\r\n\r\n", code, errortext);
+  sendData(num, send, w.length);
+}
+
+void sendInit(int num, int type)
+{
+  // Send the standard initialisation string down a socket
+
+  char              initString[1024], ip[16];
+  struct wireWriter w;
+  struct gnet       *slot;
+
+  slot = &ref->gnet.array[num];
+
+  wireWriterInit(&w, initString, sizeof(initString));
+
+  switch (type)
+  {
+    case GNET_OUTGOING:
+      wirePrintf(&w, "GNUTELLA CONNECT/0.6\r\n");
+      break;
+
+    case GNET_INCOMING:
+      wirePrintf(&w, "GNUTELLA/0.6 200 OK\r\n");
+      break;
+
+    case GNET_GWEBCACHE:
+      wirePrintf(&w, "GET %s HTTP/1.0\r\n" \
+                     "Host: %s:%d\r\n" \
+                     "Connection: close\r\n", slot->url, slot->iptext,
+                     slot->port);
+      break;
+  }
+
+  wirePrintf(&w, "User-Agent: CocoGnut " VERSION "\r\n");
+
+  if (type != GNET_GWEBCACHE)
+  {
+    // Ultrapeers only take leaves that can decompress
+
+    getHostname(slot->ip, ip);
+
+    wirePrintf(&w, "X-Ultrapeer: False\r\n" \
+                   "X-Query-Routing: 0.1\r\n" \
+                   "GGEP: 0.5\r\n" \
+                   "Vendor-Message: 0.1\r\n" \
+                   "Accept-Encoding: deflate\r\n" \
+                   "Bye-Packet: 0.1\r\n" \
+                   "Pong-Caching: 0.1\r\n" \
+                   "Remote-IP: %s\r\n", ip);
+
+    if (type == GNET_INCOMING && slot->capabilities.acceptDeflate)
+      wirePrintf(&w, "Content-Encoding: deflate\r\n");
+  }
+
+  wirePrintf(&w, "\r\n");
+
+  if (w.bad)
+  {
+    // Only possible with a silly GWebCache address
+
+    closeConnection(num, "Address too long");
+    return;
+  }
+
+  debug(DEBUG_NETWORKING, DEBUG_AUTOACTION,
+         "Sending initialisation string:\n%s\n", initString);
+
+  sendData(num, initString, w.length);
+}
+
+void gnetHandshakeSuccessful(int num)
+{
+  // Called when we have a proper Gnutellanet connection
+
+  struct gnet *slot;
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "[Set to binary %d]\n", num);
+
+  slot = &ref->gnet.array[num];
+
+  slot->binary = BINARY_YES;
+
+  if (slot->type == GNET_GWEBCACHE)
+    return;
+
+  // Everything after the headers is compressed, if that was agreed
+
+  if ((slot->capabilities.sendsDeflate  && !streamInflate(&slot->stream)) ||
+      (slot->capabilities.acceptDeflate && !streamDeflate(&slot->stream)))
+  {
+    // closeConnection takes this off the count
+
+    ref->gnet.connected_ultrapeer++;
+    closeConnection(num, "Out of memory");
+    return;
+  }
+
+  // Only Ultrapeers get this far
+
+  ref->gnet.connected_ultrapeer++;
+
+  // Update the type icon and GUI status icon
+
+  updateTypeIcon(num);
+
+  setStatusText(num, "Active [0 / 0]");
+
+  // Send relevant initial descriptors
+
+  sendPing(num, 1);
+
+  #ifdef ENABLE_VENDOR
+    // Send Vendor-Message message
+
+    if (slot->capabilities.vendor > 0)
+      vendorSendNull(num);
+  #endif
+
+  // Update the query queue times
+
+  queryQueueNewConnection(num);
+}
+
+void sendOK(int num)
+{
+  // Accept the headers of a host we connected to
+
+  if (ref->gnet.array[num].capabilities.acceptDeflate)
+  {
+    static const char ok[] = "GNUTELLA/0.6 200 OK\r\n" \
+                             "Content-Encoding: deflate\r\n\r\n";
+
+    sendData(num, ok, sizeof(ok) - 1);
+  }
+  else
+  {
+    static const char ok[] = "GNUTELLA/0.6 200 OK\r\n\r\n";
+
+    sendData(num, ok, sizeof(ok) - 1);
+  }
+
+  gnetHandshakeSuccessful(num);
+}
+
+void getOurIPAddressFromSocket(int socket)
+{
+  if (ref->gnet.settings.ip == 0 && !ref->gnet.settings.force_ip)
+  {
+    ref->gnet.settings.ip = socketOurAddress(socket);
+  }
+}
+
+void connectedSocket(int num)
+{
+  // Called when a socket has just been connected
+
+  struct gnet      *slot;
+
+  slot = &ref->gnet.array[num];
+
+  // Let's get the IP address that we're connecting from (our one!)
+
+  getOurIPAddressFromSocket(slot->socket);
+
+  // Update status window
+
+  if (slot->type != GNET_HOSTCACHE &&
+      slot->type != GNET_GWEBCACHE)
+  {
+    ref->gnet.trying--;
+    ref->gnet.connected++;
+    updateStatusIcons(GNETS);
+  }
+
+  // Send a different 'Hello' depending on who we're connecting to
+
+  if (slot->type == GNET_GWEBCACHE)
+    sendInit(num, GNET_GWEBCACHE);
+  else if (allowIncoming())
+    sendInit(num, GNET_OUTGOING);
+  else
+    closeConnection(num, "No longer needed");
+}
+
+int newConnection(struct gnet_c *gnet, char priority)
+{
+  // Sorts out a new connection ID and reserves it
+  //
+  // If priority is set, we can use one of the special two spaces reserved
+  // for these connections. This is normally for GWebCaches. If priority
+  // is set, we can search up to MAX_GNETS, otherwise it is MAX_GNETS -
+  // PRIORITY_GNETS
+
+  int number = -1, i, maxSearch;
+
+  if (priority)
+    maxSearch = ref->gnet.gnetarraysize;
+  else
+    maxSearch = ref->gnet.gnetarraysize - PRIORITY_GNETS;
+
+  // Get a new connection number
+
+  for (i = 0; i < maxSearch; i++)
+  {
+    if (gnet->array[i].status == STATUS_DOINGSODALL)
+    {
+      number = i;
+      break;
+    }
+  }
+
+  if (number == -1)
+    return -1;
+
+  gnet->array[number].status       = STATUS_RESERVED;
+  gnet->array[number].binary       = BINARY_INIT;
+  gnet->array[number].close_now[0] = 0;
+  gnet->array[number].socket       = -1;
+  gnet->array[number].acceptCode   = 0;
+  gnet->array[number].acceptString[0] = 0;
+  gnet->array[number].received     = 0;
+  gnet->array[number].dropped      = 0;
+  gnet->array[number].sent         = 0;
+  gnet->array[number].selected     = 0;
+  gnet->array[number].lines_read   = 0;
+  gnet->array[number].url          = NULL;
+  gnet->array[number].type         = GNET_OUTGOING;
+  gnet->array[number].peerType     = LEGACY;
+  memset(&gnet->array[number].capabilities, 0,
+         sizeof(struct gnet_capabilities));
+  timeoutReset(ICON_GNUTELLANET, number);
+  gnet->array[number].timeout_ping = 0;
+
+  streamFree(&gnet->array[number].stream);
+
+  return number;
+}
+
+void cazEgg(int num)
+{
+  static const char page[] =
+                "HTTP/1.0 200 OK\r\n" \
+                "Server: CocoGnut " \
+                   VERSION \
+                   "\r\n" \
+                "Connection: close\r\n" \
+                "Content-Type: text/html; charset=iso-8859-1\r\n\r\n" \
+                "<html><head><title>CocoGnut: Caroline</title></head>" \
+                "<body><center><h1>Caroline</h1><br />" \
+                "<h2>is lovely :-)</h2></center></body></html>\r\n";
+
+  sendData(num, page, sizeof(page) - 1);
+}
+
+void notImplemented(int num)
+{
+  static const char page[] =
+                "HTTP/1.0 501 Not Implemented\r\n" \
+                "Server: CocoGnut\r\n"
+                "Connection: close\r\n" \
+                "Content-Type: text/html; charset=iso-8859-1\r\n\r\n" \
+                "<html><head><title>Error: Not Implemented</title></head>" \
+                "<body><h1>Not Implemented</h1>" \
+                "<p>You are connected to a Gnutella client, not a website " \
+                "as you may have been expecting. Your request made no " \
+                "sense to me. This Gnutella client is called CocoGnut, " \
+                "and I feel it is my duty to inform you that RISC OS " \
+                "rocks. That is all.</p></body></html>\r\n";
+
+  sendData(num, page, sizeof(page) - 1);
+}
+
+void HTTPError(int socket, char text[])
+{
+  char              send[256];
+  struct wireWriter w;
+
+  wireWriterInit(&w, send, sizeof(send));
+  wirePrintf(&w, "HTTP/1.0 %s\r\n\r\n", text);
+
+  socketSendData(socket, send, w.length);
+}
+
+int httpHasWord(const char *list, const char *word)
+{
+  // Whether a word is in a header such as "gzip, Deflate"
+
+  int length = strlen(word);
+
+  while (*list != 0)
+  {
+    list += strspn(list, " ,\t");
+
+    if (strncasecmp(list, word, length) == 0 &&
+        strchr(" ,;\t", list[length]) != NULL)
+      return TRUE;
+
+    list += strcspn(list, ",");
+  }
+
+  return FALSE;
+}
+
+int httpVersionHeader(const char *string, int multiplier)
+{
+  // Analyses a string and returns the number multiplied my multiplier,
+  // taking into account any decimal points
+
+  int beforeDP, afterDP, returnval;
+
+  returnval = sscanf(string, "%d.%d", &beforeDP, &afterDP);
+
+  if (returnval != 2)
+    return 0;
+
+  return beforeDP * multiplier + afterDP;
+}
+
+int analyseHTTPHeader(const char line[], char *output, int size)
+{
+  // Given "HTTP/1.1 503 Busy", returns 503 and outputs "503 Busy"
+
+  const char *pointer;
+
+  pointer = strchr(line, ' ');
+
+  if (pointer == NULL)
+  {
+    copyText(output, size, "Invalid reply");
+    return 0;
+  }
+
+  pointer += strspn(pointer, " ");
+
+  copyText(output, size, pointer);
+  return atoi(pointer);
+}
+
+static void firstLine(int num, char line[])
+{
+  // The first line decides what kind of connection this is
+
+  struct gnet *slot;
+  int         major, minor;
+
+  slot = &ref->gnet.array[num];
+
+  if (slot->type == GNET_OUTGOING)
+  {
+    if (strncmp(line, "GNUTELLA/", 9) != 0)
+    {
+      removeTry(slot->ip, slot->port);
+      closeConnection(num, "Not Gnutella");
+      return;
+    }
+
+    slot->acceptCode = analyseHTTPHeader(line, slot->acceptString,
+                                         sizeof(slot->acceptString));
+
+    // If not acceptable, we still want the other headers, as these suggest
+    // other hosts
+
+    setStatusText(num, slot->acceptCode == 200 ? "Negotiating..." :
+                                                 "Closing...");
+  }
+  else if (slot->type == GNET_GWEBCACHE)
+  {
+    if (strncmp(line, "HTTP/", 5) == 0)
+      slot->acceptCode = analyseHTTPHeader(line, slot->acceptString,
+                                           sizeof(slot->acceptString));
+
+    if (slot->acceptCode == 200)
+      setStatusText(num, "Receiving list...");
+    else
+      closeConnection(num, "GWebCache down");
+  }
+  else if (sscanf(line, "GNUTELLA CONNECT/%d.%d", &major, &minor) == 2)
+  {
+    slot->version = major * 100 + minor * 10;
+    slot->type    = GNET_INCOMING;
+    ref->gnet.connected++;
+
+    updateTypeIcon(num);
+    updateStatusIcons(GNETS);
+
+    if (slot->version < 60)
+    {
+      sendFail(num, 400, "0.4 clients not supported");
+      closeConnection(num, "0.4 not supported");
+    }
+  }
+  else if (strncmp(line, "GIV ", 4) == 0)
+  {
+    // Firewalled response from Push request
+
+    debug(DEBUG_TRANSFER, DEBUG_ACTION,
+          "Detected push response on connection %d\n", num);
+
+    downloadGIVReceived(num, line);
+  }
+  else if (strncmp(line, "GET /Caroline ", 14) == 0)
+  {
+    // Caroline easter egg 8-)
+
+    cazEgg(num);
+    closeConnection(num, "Not Supported");
+  }
+  #ifdef ENABLE_FILESTORE
+    else if (strncmp(line, "GET ", 4) == 0)
+    {
+      // Upload request (this is *not* a push, i.e. we previously did not
+      // know this was an upload request. For the push, see processHeader)
+
+      debug(DEBUG_TRANSFER, DEBUG_ACTION,
+            "Detected upload request on connection %d\n", num);
+
+      uploadGETReceived(num, line);
+    }
+  #endif
+  else if (strncmp(line, "CONNECT BACK", 12) == 0 ||
+           (line[0] == 0 && ref->gnet.firewallChecking))
+  {
+    // A connectback request
+
+    slot->type = GNET_FIREWALL;
+    updateTypeIcon(num);
+    closeConnection(num, "Firewall Test");
+
+    debug(DEBUG_NETWORKING, DEBUG_AUTOACTION,
+          "Received TCP Connectback connection. Closing.\n");
+    firewallReceivedTCP();
+  }
+  else
+  {
+    debug(DEBUG_NETWORKING, DEBUG_WARNING,
+          "Unknown incoming request: %s\n", line);
+
+    notImplemented(num);
+    closeConnection(num, "Not Supported");
+  }
+}
+
+static void gnetHeader(int num, const char *header, const char *data)
+{
+  // Any other header of a Gnutellanet connection
+
+  struct gnet *slot;
+  char        text[32];
+  int         ip, port = 1;
+  static int  claimed = 0, claimedBy = 0;
+
+  slot = &ref->gnet.array[num];
+
+  if (strcasecmp(header, "User-Agent") == 0)
+    setUserAgent(num, (char *)data);
+
+  else if (strcasecmp(header, "Remote-IP") == 0)
+  {
+    // The address others see us at. We may only know the local one. Once we
+    // have a public one, it takes two hosts to say that it has changed, or
+    // anybody could send our downloads and pushes elsewhere
+
+    if (!ref->gnet.settings.force_ip &&
+        wireParseAddress(data, &ip, &port) && wirePublicAddress(ip, port))
+    {
+      if (!wirePublicAddress(ref->gnet.settings.ip, port) ||
+          (ip == claimed && slot->ip != claimedBy))
+        ref->gnet.settings.ip = ip;
+
+      claimed   = ip;
+      claimedBy = slot->ip;
+    }
+  }
+
+  else if (slot->type != GNET_OUTGOING &&
+           (strcasecmp(header, "X-Try") == 0 ||
+            strcasecmp(header, "X-Try-Ultrapeers") == 0))
+  {
+    // Only take hosts from those we chose to ask, or a stranger could
+    // replace all of the ones we have
+  }
+
+  else if (strcasecmp(header, "X-Try") == 0)
+  {
+    // Host cache possibilities header. Insert data into icon.
+
+    snprintf(text, sizeof(text), "Got %d hosts",
+             hostCacheData(data, LEGACY));
+    setStatusText(num, text);
+  }
+
+  else if (strcasecmp(header, "X-Try-Ultrapeers") == 0)
+  {
+    snprintf(text, sizeof(text), "Got %d Ultrapeers",
+             hostCacheData(data, ULTRAPEER));
+    setStatusText(num, text);
+  }
+
+  else if (strcasecmp(header, "X-Ultrapeer") == 0)
+    slot->peerType = httpHasWord(data, "true") ? ULTRAPEER : LEAF;
+
+  else if (strcasecmp(header, "X-Query-Routing") == 0)
+    slot->capabilities.qrp = httpVersionHeader(data, 10);
+
+  else if (strcasecmp(header, "Vendor-Message") == 0)
+    slot->capabilities.vendor = httpVersionHeader(data, 10);
+
+  else if (strcasecmp(header, "Accept-Encoding") == 0)
+    slot->capabilities.acceptDeflate = httpHasWord(data, "deflate");
+
+  else if (strcasecmp(header, "Content-Encoding") == 0)
+    slot->capabilities.sendsDeflate = httpHasWord(data, "deflate");
+
+  else
+    debug(DEBUG_NETWORKING, DEBUG_WORKINGS, "Header not handled\n");
+}
+
+static void gnetHeadersFinished(int num)
+{
+  struct gnet *slot;
+
+  slot = &ref->gnet.array[num];
+
+  if (slot->acceptCode == 200 ||
+      (slot->type == GNET_INCOMING && slot->binary == BINARY_INIT))
+  {
+    // For incoming connections, we don't yet have a accepting number, so
+    // let this through
+
+    slot->binary = BINARY_OK;
+    return;
+  }
+
+  // 503 is full, so may be worth another go later. It's also what leaves
+  // say, though, and those will never take us
+
+  if (slot->acceptCode != 503 || slot->peerType == LEAF)
+    removeTry(slot->ip, slot->port);
+
+  closeConnection(num, slot->acceptString);
+}
+
+void processHeader(int num, char line[], int type)
+{
+  // Processes one line of the headers, which has no CR or LF
+
+  char       header[32];
+  const char *data;
+  int        length;
+
+  if (type == ICON_GNUTELLANET && ref->gnet.array[num].lines_read++ == 0)
+  {
+    firstLine(num, line);
+    return;
+  }
+
+  // Split into <header>:[ ]<data>. Anything longer than the headers we know
+  // is not one of them
+
+  header[0] = 0;
+  data      = strchr(line, ':');
+
+  if (data != NULL)
+  {
+    length = data - line;
+
+    if (length < sizeof(header))
+    {
+      memcpy(header, line, length);
+      header[length] = 0;
+    }
+
+    data++;
+    data += strspn(data, " \t");
+  }
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      if (ref->gnet.array[num].lines_read > 200)
+        closeConnection(num, "Too many headers");
+      else if (line[0] == 0)
+        gnetHeadersFinished(num);
+      else if (strncmp(line, "GNUTELLA/", 9) == 0)
+        // The reply to our own headers, for incoming connections
+        ref->gnet.array[num].acceptCode =
+          analyseHTTPHeader(line, ref->gnet.array[num].acceptString,
+                            sizeof(ref->gnet.array[num].acceptString));
+      else if (data != NULL && ref->gnet.array[num].type != GNET_GWEBCACHE)
+        gnetHeader(num, header, data);
+      break;
+
+    case ICON_DOWNLOADS:
+      if (line[0] == 0)
+        downloadHeadersReceived(num);
+      else if (strncmp(line, "HTTP", 4) == 0)
+        downloadReplyReceived(num, line);
+      else if (data != NULL)
+        downloadHeader(num, header, data);
+      break;
+
+    case ICON_UPLOADS:
+      if (line[0] == 0)
+        uploadHeadersReceived(num);
+      else if (strncmp(line, "GET ", 4) == 0)
+        // GET received from the initial GIV (from a Push)
+        uploadGETReceivedFromPush(num, line);
+      else if (strcasecmp(header, "Range") == 0)
+        uploadRangeHeader(num, data);
+      break;
+  }
+}
+
+// Connections that one address may have open to us at once
+
+#define MAX_PER_ADDRESS 4
+
+int incomingConnection(int socket)
+{
+  int         connection, ip, port;
+  struct gnet *slot;
+
+  // As we just accepted an incomming connection, assume we're not
+  // firewalled! Update the icon if necessary
+
+  if (ref->gnet.firewalled)
+    firewallReceivedTCP();
+
+  getOurIPAddressFromSocket(socket);
+
+  socketTheirAddress(socket, &ip, &port);
+
+  if (acceptableIP(ip, port) >= MAX_PER_ADDRESS)
+  {
+    debug(DEBUG_NETWORKING, DEBUG_WARNING,
+          "Too many connections from the same address\n");
+
+    return -1;
+  }
+
+  connection = newConnection(&ref->gnet, FALSE);
+
+  if (connection == -1)
+  {
+    // We could not get a new connection because the array is full
+
+    debug(DEBUG_NETWORKING, DEBUG_WARNING,
+          "Cannot allow incoming connection - array is full\n");
+
+    return -1;
+  }
+
+  slot       = &ref->gnet.array[connection];
+
+  slot->ip   = ip;
+  slot->port = port;
+
+  getHostname(slot->ip, slot->iptext);
+  strcpy(slot->vendor,     "");
+  strcpy(slot->statustext, "Connected");
+
+  slot->type   = GNET_UNKNOWN;
+  slot->status = STATUS_CONNECTED;
+  slot->socket = socket;
+  timeoutReset(ICON_GNUTELLANET, connection);
+
+  gnetDisplay(connection);
+
+  // Update size of Gnet window
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    checkWindowHeight(ref->win.gnet, 40 * (ref->gnet.current + 1));
+
+  return connection;
+}
+
+int newTry(void)
+{
+  // Tries to connect to another host. Returns -1 if there is no room, or -2
+  // if we know of no hosts that have not been tried recently
+
+  int           connection;
+  struct try    try;
+  struct gnet   *slot;
+
+  connection = newConnection(&ref->gnet, FALSE);
+
+  if (connection == -1)
+    return -1;
+
+  slot = &ref->gnet.array[connection];
+
+  do
+  {
+    if (!getTry(&try))
+    {
+      slot->status = STATUS_DOINGSODALL;
+      return -2;
+    }
+  } while (acceptableIP(try.ip, try.port) != 0);
+
+  strcpy(slot->iptext,     try.iptext);
+  strcpy(slot->vendor,     "");
+  strcpy(slot->statustext, "Connecting...");
+
+  slot->type = GNET_OUTGOING;
+  slot->ip   = try.ip;
+  slot->port = try.port;
+
+  gnetDisplay(connection);
+
+  // Update size of Gnet window
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    checkWindowHeight(ref->win.gnet, 40 * (ref->gnet.current + 1));
+
+  // Update status window
+
+  ref->gnet.trying++;
+  updateStatusIcons(GNETS);
+
+  // And finally ask nicely to connect to the host
+
+  slot->socket = socketConnectToAddr(slot->ip, slot->port);
+  slot->status = STATUS_CONNECTING;
+
+  return connection;
+}
+
+int acceptableIP(int ipbytes, int port)
+{
+  // Checks whether we should accept the IP address (whether it's an
+  // outgoing or incoming IP address)
+  //
+  // Output is 0 for acceptable, -1 for local connection or >0 for number
+  // of connections to/from this IP address we already have
+
+  int i, status, count = 0;
+
+  // Check whether this is a local connection
+
+  if (port == ref->gnet.settings.port &&
+       (ipbytes == 0 ||                // 0.0.0.0
+        ipbytes == (1 << 24) + 127 ||  // 127.0.0.1
+        ipbytes == ref->gnet.settings.ip)) // Local servent address
+  {
+    return -1;
+  }
+
+  // Check whether we're already connected
+
+  for (i = 0; i < MAX_GNETS; i++)
+  {
+    status = ref->gnet.array[i].status;
+
+    if (status == STATUS_RESOLVING ||
+        status == STATUS_CONNECTING ||
+        status == STATUS_CONNECTED)
+    {
+      if (ref->gnet.array[i].ip == ipbytes)
+      {
+        count++;
+      }
+    }
+  }
+
+  return count;
+}

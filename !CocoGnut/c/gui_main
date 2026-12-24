@@ -1,0 +1,1945 @@
+/* CocoGnut 0.0.1 July 2001
+ *  by Marc Warne <marc@alpha-programming.co.uk>
+ *  © 2002 Alpha Programming
+ */
+
+#include "cocognut.h"
+#include "gui_main.h"
+
+#include "connection_lib.h"
+#include "gui_list.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "gui_monitor.h"
+#include "gnet_route.h"
+#include "stats.h"
+#include "search.h"
+#include "transfer.h"
+#include "download.h"
+#include "upload.h"
+#include "setup.h"
+#include "bg_file.h"
+#include "gnet_con_init.h"
+#include "main.h"
+#include "gnet_core.h"
+#include "help.h"
+#include "donate.h"
+
+// This
+void redisplayGnets(void);
+int connectionFromIconBase(int iconbase);
+void openWindow(window_handle winh);
+void sendURL(char *url);
+void gnetDisplay(int number);
+
+void hideMainIcon(int icon)
+{
+  // Moves an icon off the visible areas of the main window
+
+  E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main, icon,
+        -0xFFFF, 0xFFFF, -0xFFFF, 0xFFFF));
+}
+
+void removePanes(void)
+{
+  int i, numwins;
+
+  switch (ref->win.viewing)
+  {
+    case ICON_GNUTELLANET:
+      numwins = 2;
+
+      hideMainIcon(ICON_GNET_MAX_WRITE);
+      hideMainIcon(ICON_GNET_MAX_UP);
+      hideMainIcon(ICON_GNET_MAX_DOWN);
+      hideMainIcon(ICON_GNET_MAX_LABEL);
+      hideMainIcon(ICON_GNET_MIN_WRITE);
+      hideMainIcon(ICON_GNET_MIN_UP);
+      hideMainIcon(ICON_GNET_MIN_DOWN);
+      hideMainIcon(ICON_GNET_MIN_LABEL);
+      hideMainIcon(ICON_GNET_LABEL);
+      #ifdef ENABLE_QRP
+        hideMainIcon(ICON_GNET_ULTRA_LABEL);
+        hideMainIcon(ICON_GNET_ULTRA_WRITE);
+        hideMainIcon(ICON_GNET_ULTRA_UP);
+        hideMainIcon(ICON_GNET_ULTRA_DOWN);
+      #endif
+
+      break;
+
+    case ICON_UPLOADS:
+      #ifdef ENABLE_FILESTORE
+        numwins = 4;
+      #else
+        numwins = 1;
+      #endif
+      break;
+
+    case ICON_DOWNLOADS:
+      numwins = 4;
+      break;
+
+    case ICON_SEARCH:
+      numwins = 2;
+
+      hideMainIcon(ICON_SEARCH_CURLABEL);
+      hideMainIcon(ICON_SEARCH_CURTEXT);
+      hideMainIcon(ICON_SEARCH_MENU);
+      hideMainIcon(ICON_SEARCH_NEWWRITE);
+      hideMainIcon(ICON_SEARCH_NEWLABEL);
+
+      break;
+
+    case ICON_MONITOR:
+      numwins = 1;
+
+      // Make these icons appear off the window
+
+      hideMainIcon(ICON_MONITOR_ENABLED);
+      hideMainIcon(ICON_MONITOR_NUMLABEL);
+      hideMainIcon(ICON_MONITOR_NUMWRITE);
+
+      break;
+
+    case ICON_STATISTICS:
+      numwins = 1;
+      break;
+
+    default:
+      numwins = 0;
+      break;
+  }
+
+  // Delete the pane windows 0 (deleting 0 x times will delete all x
+  // panes)
+
+  for (i = 0; i < numwins; i++)
+    Pane2_DeletePane(ref->win.main, 0);
+}
+
+void openNewPanes(int choice)
+{
+  wimp_point    offset;
+
+  // Remove the old panes
+  removePanes();
+  Icon_Deselect(ref->win.main, ref->win.viewing);
+
+  // This is the presently viewed window, and set the icon
+  ref->win.viewing = choice;
+  Icon_Select(ref->win.main, choice);
+
+  switch (choice)
+  {
+    case -1:// Initial state
+      ref->win.viewing    = ICON_GNUTELLANET;
+
+    case ICON_GNUTELLANET:
+      ref->win.gnet_title = Window_Create("gnuttitle", 0);
+      ref->win.gnet       = Window_Create("gnut", 0);
+
+      offset.x = 248;
+      offset.y = -136;
+
+      #ifdef ENABLE_RESIZE
+        Pane2_AddPane(ref->win.main, ref->win.gnet, NULL, NULL,
+                      pane2_HRESIZE + pane2_HSTRETCH + pane2_MAINTAIN +
+                      pane2_MAINTOP + pane2_VRESIZE + pane2_VSTRETCH);
+      #else
+        Pane2_AddPane(ref->win.main, ref->win.gnet, &offset, NULL,
+                      pane2_FIXED);
+      #endif
+
+      offset.x = 248;
+      offset.y = -728;
+
+      #ifdef ENABLE_RESIZE
+        Pane2_AddPane(ref->win.main, ref->win.gnet_title, NULL, NULL,
+                      pane2_HRESIZE + pane2_HSTRETCH + pane2_MAINTAIN +
+                      pane2_MAINTOP);
+      #else
+        Pane2_AddPane(ref->win.main, ref->win.gnet_title, &offset, NULL,
+                      pane2_FIXED);
+      #endif
+
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+
+      if (clientMode() == LEGACY)
+      {
+        // We show the legacy icons
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MAX_WRITE, 1162, -708, 1226, -652));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MAX_UP,    1234, -680, 1266, -648));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MAX_DOWN,  1234, -712, 1266, -680));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MAX_LABEL, 1058, -704, 1158, -660));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MIN_WRITE, 958, -708, 1022, -652));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MIN_UP, 1030, -680, 1062, -648));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MIN_DOWN, 1030, -712, 1062, -680));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_MIN_LABEL, 854, -704, 954, -660));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_LABEL, 536, -704, 876, -660));
+
+        Icon_SetCaret(ref->win.main, ICON_GNET_MIN_WRITE);
+      }
+      else
+      {
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_ULTRA_LABEL, 960, -704, 1148, -660));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_ULTRA_WRITE, 1152, -708, 1216, -652));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_ULTRA_UP, 1224, -680, 1256, -648));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_ULTRA_DOWN, 1224, -712, 1256, -680));
+
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+          ICON_GNET_LABEL, 626, -704, 966, -660));
+
+        Icon_SetCaret(ref->win.main, ICON_GNET_ULTRA_WRITE);
+      }
+
+      redisplayGnets();
+
+      break;
+
+    case ICON_SEARCH:
+      ref->win.search       = Window_Create("search", 0);
+      ref->win.search_title = Window_Create("searchtitle", 0);
+
+      offset.x = 248;
+      offset.y = -136;
+
+      Pane2_AddPane(ref->win.main, ref->win.search, &offset, NULL,
+                    pane2_FIXED);
+
+      offset.x = 248;
+      offset.y = -728;
+
+      Pane2_AddPane(ref->win.main, ref->win.search_title, &offset, NULL,
+                    pane2_FIXED);
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_SEARCH_CURLABEL, 258, -704, 518, -660));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_SEARCH_CURTEXT, 522, -708, 726, -656));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_SEARCH_MENU, 732, -708, 778, -656));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_SEARCH_NEWWRITE, 1002, -708, 1258, -652));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_SEARCH_NEWLABEL, 784, -704, 1004, -660));
+
+      searchView();
+
+      break;
+
+    case ICON_MONITOR:
+      ref->win.smon     = Window_Create("smon", 0);
+
+      offset.x =  248;
+      offset.y = -136;
+
+      Pane2_AddPane(ref->win.main, ref->win.smon,     &offset, NULL,
+                    pane2_FIXED);
+
+      offset.x =  244;
+      offset.y = -74;
+
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_MONITOR_ENABLED , 246, -704, 456, -660));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_MONITOR_NUMLABEL, 744, -704, 1148, -660));
+
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
+        ICON_MONITOR_NUMWRITE, 1152, -708, 1256, -656));
+
+      monitorView();
+
+      break;
+
+    case ICON_STATISTICS:
+      offset.x = 248;
+      offset.y = -72;
+      ref->win.stats = Window_Create("stats", 0);
+
+      Pane2_AddPane(ref->win.main, ref->win.stats, &offset, NULL,
+                    pane2_FIXED);
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+      redisplayStats();
+      break;
+
+    case ICON_DOWNLOADS:
+      ref->win.download        = Window_Create("download", 0);
+
+      offset.x = 248;
+      offset.y = -426;
+
+      Pane2_AddPane(ref->win.main, ref->win.download, &offset,
+                    NULL, pane2_FIXED);
+
+      ref->win.download_title  = Window_Create("dltitle", 0);
+
+      offset.x = 248;
+      offset.y = -728;
+
+      Pane2_AddPane(ref->win.main, ref->win.download_title, &offset,
+                    NULL, pane2_FIXED);
+
+      ref->win.downqueue       = Window_Create("downqueue", 0);
+
+      offset.x = 248;
+      offset.y = -70;
+
+      Pane2_AddPane(ref->win.main, ref->win.downqueue, &offset,
+                    NULL, pane2_FIXED);
+
+      ref->win.downqueue_title = Window_Create("dqtitle", 0);
+
+      offset.x = 248;
+      offset.y = -372;
+
+      Pane2_AddPane(ref->win.main, ref->win.downqueue_title, &offset,
+                    NULL, pane2_FIXED);
+
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+      downloadView();
+      break;
+
+    case ICON_UPLOADS:
+      #ifdef ENABLE_FILESTORE
+        ref->win.upload        = Window_Create("upload", 0);
+
+        offset.x = 248;
+        offset.y = -226;
+      #else
+        ref->win.upload        = Window_Create("uploadblank", 0);
+
+        offset.x = 248;
+        offset.y = -74;
+      #endif
+
+      Pane2_AddPane(ref->win.main, ref->win.upload, &offset,
+                    NULL, pane2_FIXED);
+
+      #ifdef ENABLE_FILESTORE
+        ref->win.upload_title   = Window_Create("ultitle", 0);
+
+        offset.x = 248;
+        offset.y = -728;
+
+        Pane2_AddPane(ref->win.main, ref->win.upload_title, &offset,
+                      NULL, pane2_FIXED);
+
+        ref->win.upqueue        = Window_Create("uploadqueue", 0);
+
+        offset.x = 248;
+        offset.y = -70;
+
+        Pane2_AddPane(ref->win.main, ref->win.upqueue, &offset,
+                      NULL, pane2_FIXED);
+
+        ref->win.upqueue_title = Window_Create("uqtitle", 0);
+
+        offset.x = 248;
+        offset.y = -170;
+
+        Pane2_AddPane(ref->win.main, ref->win.upqueue_title, &offset,
+                      NULL, pane2_FIXED);
+      #endif
+
+      Pane2_Show(ref->win.main, open_WHEREVER);
+
+      #ifdef ENABLE_FILESTORE
+        uploadView();
+      #endif
+
+      break;
+  }
+
+  // Wimp_ForceRedraw
+
+  E(SWI(5, 0, 0x400D1, ref->win.main, 246, -712, 1262, -648));
+
+  openWindow(ref->win.main);
+}
+
+void removeGnets(void)
+{
+  int i;
+
+  for (i = 0; i < ref->gnet.gnetarraysize; i++)
+  {
+    if (ref->gnet.array[i].selected &&
+        ref->gnet.array[i].status   != STATUS_DOINGSODALL)
+    {
+      closeConnection(i, "Forced by user");
+
+      // Force the icon to be removed ASAP
+      ref->gnet.array[i].timeout = 0;
+    }
+  }
+}
+
+void alterDownloads(int queue, int action)
+{
+  int i;
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    if (ref->gnet.download[i].selected &&
+        ref->gnet.download[i].status   != STATUS_DOINGSODALL &&
+        ref->gnet.download[i].queued   == queue)
+    {
+      switch (action)
+      {
+        case 0:// Close the download
+          if (ref->gnet.download[i].queued == TRUE)
+          {
+            downloadFlipPosition(i);
+
+            // Temporarily put down as trying because this then gets
+            // decremented
+
+            ref->gnet.dl_trying++;
+          }
+          downloadCloseConnection(i, "User aborted", FALSE);
+          break;
+
+        case 1:// Move to the queue
+          downloadCloseConnection(i, "User enqueued", TRUE);
+          setTransferRetryTime(i, ref->gnet.settings.retry_manual);
+          break;
+
+        case 2:// Start now from queue
+          downloadFlipPosition(i);
+          downloadStart(i);
+          ref->gnet.dl_trying++;
+          break;
+
+        case 3:// Restart
+          downloadCloseConnection(i, "User restarted", FALSE);
+
+          if (ref->gnet.download[i].status != STATUS_STOPPED)
+            break; // It was complete
+
+          ref->gnet.download[i].status = STATUS_RESERVED;
+          ref->gnet.dl_stopped--;
+          ref->gnet.dl_trying++;
+          downloadStart(i);
+          break;
+      }
+
+      // Deselect the row
+
+      listUnselectSelectedRow(i, ICON_DOWNLOADS + (256 * queue));
+    }
+  }
+}
+
+void alterUploads(int queue, int action)
+{
+  int i;
+
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    if (ref->gnet.upload[i].selected &&
+        ref->gnet.upload[i].status   != STATUS_DOINGSODALL &&
+        ref->gnet.upload[i].queued   == queue)
+    {
+      switch (action)
+      {
+        case 0:// Close the download
+          transferCloseConnection(i, "User aborted", FALSE,
+                                  ICON_UPLOADS);
+          break;
+      }
+
+      // Deselect the row
+
+      listUnselectSelectedRow(i, ICON_UPLOADS + (256 * queue));
+    }
+  }
+}
+
+BOOL click(event_pollblock *event, void *passed)
+{
+  struct reference *ref;
+  window_handle winh, viewing;
+  icon_handle   iconh;
+  #ifdef ENABLE_RESIZE
+    drag_block    drag;
+    wimp_point    *mousePos;
+    mouse_block   ptrInfo;
+  #endif
+
+  ref = (struct reference *)passed;
+
+  winh  = event->data.mouse.window;
+  iconh = event->data.mouse.icon;
+
+  viewing = ref->win.viewing;
+
+  if (event->data.mouse.button.data.menu)
+  {
+    // Menu button pressed
+
+    // Only allow this to be pressed if CocoGnut has set up
+
+    if (!ref->gnet.settings.setup)
+      return 1;
+
+    if (winh == -2)
+    {
+      Menu_Show(ref->menu.iconbar, event->data.mouse.pos.x, -1);
+
+      ref->menu.current = ref->menu.iconbar;
+    }
+    else
+    if (winh == ref->win.gnet && viewing == ICON_GNUTELLANET)
+    {
+      Menu_Show(ref->menu.gnet, event->data.mouse.pos.x,
+                     event->data.mouse.pos.y);
+      guiListMenu(iconh, ICON_GNUTELLANET);
+
+      ref->menu.current = ref->menu.gnet;
+    }
+    else
+    if (winh == ref->win.search && viewing == ICON_SEARCH)
+    {
+      // Change the title to be the search criteria (not done yet),
+      // and display
+
+      guiListMenu(iconh, ICON_SEARCH);
+
+      // If we don't have a selected icon, shade entry 0
+
+      Menu_SetFlags(ref->menu.thissearch, 0, FALSE,
+                    !guiListIsSelected(ICON_SEARCH));
+
+      Menu_Show(ref->menu.thissearch, event->data.mouse.pos.x,
+                event->data.mouse.pos.y);
+
+      ref->menu.current = ref->menu.thissearch;
+    }
+    else
+    if (winh == ref->win.download && viewing == ICON_DOWNLOADS)
+    {
+      guiListMenu(iconh, ICON_DOWNLOADS);
+
+      // If we don't have a selected icon, shade entry 0
+
+      Menu_SetFlags(ref->menu.download, 0, FALSE,
+                    !guiListIsSelected(ICON_DOWNLOADS));
+
+      Menu_Show(ref->menu.download, event->data.mouse.pos.x,
+                event->data.mouse.pos.y);
+
+      ref->menu.current = ref->menu.download;
+    }
+    else
+    if (winh == ref->win.downqueue && viewing == ICON_DOWNLOADS)
+    {
+      guiListMenu(iconh, ICON_DOWNLOADS + 256);
+
+      // If we don't have a selected icon, shade entry 0
+
+      Menu_SetFlags(ref->menu.downqueue, 0, FALSE,
+                   !guiListIsSelected(ICON_DOWNLOADS + 256));
+
+      Menu_Show(ref->menu.downqueue, event->data.mouse.pos.x,
+                event->data.mouse.pos.y);
+
+      ref->menu.current = ref->menu.downqueue;
+    }
+    else
+    if (winh == ref->win.upload && viewing == ICON_UPLOADS)
+    {
+      guiListMenu(iconh, ICON_UPLOADS);
+
+      // If we don't have a selected icon, shade entry 0
+
+      Menu_SetFlags(ref->menu.upload, 0, FALSE,
+                    !guiListIsSelected(ICON_UPLOADS));
+
+      Menu_Show(ref->menu.upload, event->data.mouse.pos.x,
+                event->data.mouse.pos.y);
+
+      ref->menu.current = ref->menu.upload;
+    }
+    else
+    if (winh == ref->win.upqueue && viewing == ICON_UPLOADS)
+    {
+    }
+  }
+  else
+  {
+    if (event->data.mouse.button.data.select ||
+        event->data.mouse.button.data.adjust)
+    {
+      // Select pressed on iconbar icon
+
+      if (winh == -2)
+      {
+        if (ref->gnet.settings.setup)
+          openNewPanes(ref->win.viewing);
+      }
+      else
+      if (winh == ref->win.main)
+      {
+        // Select in main window
+
+        #ifdef ENABLE_PRO
+          switch (iconh)
+          {
+            case ICON_GNUTELLANET_LABEL:
+              iconh = ICON_GNUTELLANET;
+              break;
+
+            case ICON_UPLOADS_LABEL:
+              iconh = ICON_UPLOADS;
+              break;
+
+            case ICON_DOWNLOADS_LABEL:
+              iconh = ICON_DOWNLOADS;
+              break;
+
+            case ICON_SEARCH_LABEL:
+              iconh = ICON_SEARCH;
+              break;
+
+            case ICON_MONITOR_LABEL:
+              iconh = ICON_MONITOR;
+              break;
+
+            case ICON_STATISTICS_LABEL:
+              iconh = ICON_STATISTICS;
+              break;
+          }
+        #endif
+
+        switch (iconh)
+        {
+          // Main icons
+
+          case ICON_GNUTELLANET:
+          case ICON_UPLOADS:
+          case ICON_DOWNLOADS:
+          case ICON_SEARCH:
+          case ICON_MONITOR:
+          case ICON_STATISTICS:
+            openNewPanes(iconh);
+            break;
+
+          case ICON_MONITOR_ENABLED:
+            monitorEnabledClicked();
+            break;
+
+          // Gnet icons
+
+          case ICON_GNET_MIN_UP:
+            gnetMinValue(ref->gnet.settings.gnet_min + 1);
+            break;
+
+          case ICON_GNET_MIN_DOWN:
+            gnetMinValue(ref->gnet.settings.gnet_min - 1);
+            break;
+
+          case ICON_GNET_MAX_UP:
+            gnetMaxValue(ref->gnet.settings.gnet_max + 1);
+            break;
+
+          case ICON_GNET_MAX_DOWN:
+            gnetMaxValue(ref->gnet.settings.gnet_max - 1);
+            break;
+
+          case ICON_GNET_ULTRA_UP:
+            gnetUltraValue(ref->gnet.settings.ultrapeers_aim + 1);
+            break;
+
+          case ICON_GNET_ULTRA_DOWN:
+            gnetUltraValue(ref->gnet.settings.ultrapeers_aim - 1);
+            break;
+
+          // Search icons
+
+          case ICON_SEARCH_MENU:
+            Menu_Show(ref->menu.search, event->data.mouse.pos.x,
+                      event->data.mouse.pos.y);
+
+            ref->menu.current = ref->menu.search;
+            break;
+
+          // The dragger
+
+          #ifdef ENABLE_RESIZE
+            case ICON_DRAGGER:
+              mousePos = malloc(sizeof(wimp_point));
+              Wimp_GetPointerInfo(&ptrInfo);
+              //*mousePos = ptrInfo.pos;
+              Drag_Initialise(TRUE);
+              Drag_SetHandlers((drag_handler)dragPoll,
+                               NULL, mousePos);
+              drag.window = ref->win.main;
+              drag.type = drag_RESIZEWINDOW;
+              Wimp_DragBox(&drag);
+          #endif
+        }
+      }
+
+      // Select/Adjust in any of the 'list' windows
+
+      else if (winh == ref->win.gnet && viewing == ICON_GNUTELLANET)
+        guiListClick(event, ICON_GNUTELLANET);
+      else if (winh == ref->win.search && viewing == ICON_SEARCH)
+        guiListClick(event, ICON_SEARCH);
+      else if (winh == ref->win.download && viewing == ICON_DOWNLOADS)
+        guiListClick(event, ICON_DOWNLOADS);
+      else if (winh == ref->win.downqueue && viewing == ICON_DOWNLOADS)
+        guiListClick(event, ICON_DOWNLOADS + 256);
+      else if (winh == ref->win.upload && viewing == ICON_UPLOADS)
+        guiListClick(event, ICON_UPLOADS);
+      else if (winh == ref->win.info->window)
+      {
+        switch (iconh)
+        {
+          case 10: // Launch Alpha Programming URL
+            sendURL("http://www.alpha-programming.co.uk/software/cocognut/");
+            break;
+        }
+      }
+      else if (winh == ref->win.donate)
+      {
+        switch (iconh)
+        {
+          case 6: // OK in the donation window
+            donateOKPressed();
+            break;
+        }
+      }
+    }
+  }
+
+  return(1);
+}
+
+BOOL menu_choice(event_pollblock *event, void *passed)
+{
+  // A menu item has been selected
+
+  struct reference *ref;
+  menu_ptr    menu;
+  mouse_block mouse;
+
+  ref  = (struct reference *)passed;
+  menu = ref->menu.current;
+
+  // Check if adjust was pressed
+  Wimp_GetPointerInfo(&mouse);
+
+  if (menu == ref->menu.iconbar)
+  {
+    switch (event->data.selection[0])
+    {
+      case 1: // Help
+        sendURL("file:///<CocoGnut$Dir>/Manual/index.html");
+        break;
+
+      case 2: // Configure
+        showConfig();
+        break;
+
+      case 3: // Quit
+        ref->quit = 1;
+        break;
+    }
+  }
+  else
+  if (menu == ref->menu.gnet)
+  {
+    switch (event->data.selection[0])
+    {
+      case 0:// Connection submenu...
+        switch (event->data.selection[1])
+        {
+          case 0:// Remove Gnet
+            removeGnets();
+            break;
+
+          case -1://No menu item - ignore
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+            break;
+        }
+        break;
+
+      case 1:// Debug submenu...
+        switch (event->data.selection[1])
+        {
+          case 0:// Status
+            errorReport(0, "Gnet: Current %d, Trying %d, Connected %d",
+                         ref->gnet.current, ref->gnet.trying,
+                         ref->gnet.connected);
+            errorReport(0, "Gnet min: %d, Gnet max: %d",
+                         ref->gnet.settings.gnet_min,
+                         ref->gnet.settings.gnet_max);
+            errorReport(0, "Downloads: Downloads %d, Stopped %d, " \
+                         "Queued %d, Trying %d", ref->gnet.downloads,
+                         ref->gnet.dl_stopped, ref->gnet.dl_queued,
+                         ref->gnet.dl_trying);
+            errorReport(0, "Uploads: Uploads %d, Stopped %d, " \
+                         "Queued %d, Trying %d", ref->gnet.uploads,
+                         ref->gnet.ul_stopped, ref->gnet.ul_queued,
+                         ref->gnet.ul_trying);
+            errorReport(0, "Socket Debugging: %d %d %d %d %d %d",
+                         ref->gnet.socketActive[0],
+                         ref->gnet.socketActive[1],
+                         ref->gnet.socketActive[2],
+                         ref->gnet.socketActive[3],
+                         ref->gnet.socketActive[4],
+                         ref->gnet.socketActive[5]);
+            break;
+
+          case 1:// Dump hash table
+            coreDump();
+            break;
+
+
+          case 2:// New Try
+            if (newTry() == -1)
+              errorReport(0, "Sorry, I cannot allow any more Gnet " \
+                              "connections (max = %d)", MAX_GNETS);
+            break;
+
+          case -1://No menu item - ignore
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+            break;
+        }
+        break;
+
+      default:
+        errorReport(0, "Menu item not found");
+        break;
+    }
+  }
+  else
+  if (menu == ref->menu.search)
+  {
+    removeSearchIcons();
+    showSearch(event->data.selection[0]);
+  }
+  else
+  if (menu == ref->menu.thissearch)
+  {
+    switch (event->data.selection[0])
+    {
+      case 0:// Result submenu...
+        switch (event->data.selection[1])
+        {
+          case 0:// Download this file
+            searchDownloadFiles();
+            break;
+
+          case -1://No menu item - ignore
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+            break;
+        }
+        break;
+
+      case 1:// Stop search
+        searchStopCurrent();
+        break;
+
+      case 2:// Clear search
+        searchClearCurrent();
+        break;
+
+      default:
+        errorReport(0, "Menu item not found");
+        break;
+    }
+  }
+  else
+  if (menu == ref->menu.download)
+  {
+    switch (event->data.selection[0])
+    {
+      case 0://Download submenu...
+        switch (event->data.selection[1])
+        {
+          case 0://Cancel download
+            alterDownloads(FALSE, 0);
+            break;
+
+          case 1://Restart download
+            alterDownloads(FALSE, 3);
+            break;
+
+          case 2://Return to queue
+            alterDownloads(FALSE, 1);
+            break;
+
+          case -1://No menu item - ignore
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+           break;
+        }
+        break;
+
+      case 1://Clear completed downloads
+        clearTransfers(FALSE, ICON_DOWNLOADS);
+        break;
+
+      case 2://Clear aborted downloads
+        clearTransfers(TRUE, ICON_DOWNLOADS);
+        break;
+
+      default:
+        errorReport(0, "Menu item not found");
+        break;
+    }
+  }
+  else
+  if (menu == ref->menu.downqueue)
+  {
+    switch (event->data.selection[0])
+    {
+      case 0://Result submenu...
+        switch (event->data.selection[1])
+        {
+          case 0://Start now
+            alterDownloads(TRUE, 2);
+            break;
+
+          case 1://Cancel download
+            alterDownloads(TRUE, 0);
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+            break;
+        }
+        break;
+
+      default:
+        errorReport(0, "Menu item not found");
+        break;
+    }
+  }
+  else
+  if (menu == ref->menu.upload)
+  {
+    switch (event->data.selection[0])
+    {
+      case 0:// Upload submenu...
+        switch (event->data.selection[1])
+        {
+          case 0:// Cancel upload
+            alterUploads(FALSE, 0);
+            break;
+
+          case -1:// No menu item - ignore
+            break;
+
+          default:
+            errorReport(0, "Menu item not found");
+            break;
+        }
+        break;
+
+      case 1:// Clear completed uploads
+        clearTransfers(FALSE, ICON_UPLOADS);
+        break;
+
+      case 2:// Clear aborted uploads
+        clearTransfers(TRUE, ICON_UPLOADS);
+        break;
+
+      default:
+        errorReport(0, "Menu item not found");
+        break;
+    }
+  }
+  else
+    errorReport(0, "Menu not found!");
+
+  if (mouse.button.data.adjust)
+    Menu_Show(ref->menu.current, event->data.mouse.pos.x, -1);
+
+  return(1);
+}
+
+BOOL infoWarning(event_pollblock *event, void *ref)
+{
+  Dialog2_OpenDialogMenuLeaf(event, (dialog2_block *)ref);
+
+  Icon_SetText(((dialog2_block *)ref)->window, 1, "CocoGnut");
+  Icon_SetText(((dialog2_block *)ref)->window, 2,
+               "Gnutella Servent");
+  Icon_SetText(((dialog2_block *)ref)->window, 3, "Marc Warne");
+  Icon_SetText(((dialog2_block *)ref)->window, 10,
+               "© 2005 Alpha Programming");
+  Icon_SetText(((dialog2_block *)ref)->window, 4, VERSION_DATE);
+
+  return(TRUE);
+}
+
+void openWindow(window_handle winh)
+{
+  Pane2_Show(winh, open_WHEREVER);
+
+  // Sort out opening pane windows
+
+  // if (winh == ref.main_win)
+  // {
+    // Window_Show(ref.gnet_title, open_WHEREVER);
+    // Window_Show(ref.gnet_win,   open_WHEREVER);
+  // }
+}
+
+BOOL pollOpenWindow(event_pollblock *event, void *passed)
+{
+  window_handle window;
+  wimp_rect *rect;
+  convert_block mainCoords;
+  window_info mainInfo;
+
+  window = event->data.openblock.window;
+  rect   = &event->data.openblock.screenrect;
+
+  // If this is the search window, we need to note down the current scroll
+  // position
+
+  Wimp_OpenWindow(&event->data.openblock);
+
+  if (ref->win.viewing == ICON_SEARCH &&
+      window == ref->win.search)
+    searchScrolledWindow(event);
+
+  // errorReport(0, "PW");
+
+  //#ifdef ENABLE_RESIZE
+    return TRUE;
+  //#endif
+
+  // Sort out the resizing of windows
+
+  if (window == ref->win.gnet)
+  {
+    // Get the co-ordinates of the main window and change the extent
+    // of the window appropriately
+
+    // For the visible area
+    Window_GetCoords(ref->win.main, &mainCoords);
+
+    // For the extent
+    Window_GetInfo(ref->win.main, &mainInfo);
+
+    //Window_SetExtent(ref->win.main, coords.screenrect.min.x, coords.screenrect.min.y, coords.screenrect.max.x, coords.screenrect.max.y);
+    // + rect->max.x, coords.screenrect.max.y + rect->max.y);
+    Window_SetExtent(ref->win.main, mainInfo.block.workarearect.min.x, mainInfo.block.workarearect.min.y, mainInfo.block.workarearect.max.x, rect->max.y - rect->min.y );
+
+    // Reopen the main window
+    event->data.openblock.window = ref->win.main;
+    event->data.openblock.behind = ref->win.gnet;
+    event->data.openblock.screenrect.max.x = mainCoords.screenrect.max.x;
+    // event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
+    event->data.openblock.screenrect.min.y = -(rect->max.y - rect->min.y);
+    event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
+    event->data.openblock.screenrect.min.x = mainCoords.screenrect.min.x;
+    Wimp_OpenWindow(&event->data.openblock);
+
+    //Window_SetExtent(ref->win.main, -100, -100, 100, 100);
+  }
+
+  return(TRUE);
+}
+
+#ifdef ENABLE_RESIZE
+/**
+ * Called when dragging is being performed (only the resize icon does
+ * this at present).
+ */
+void dragPoll(void *mousePos)
+{
+  convert_block mainCoords;
+  mouse_block   mouse;
+  int           x, y;
+  char          text[500];
+  window_info      winInfo;
+  window_openblock winOpenBlock;
+
+  // errorReport(0, "dragPoll");
+
+  // Get the mouse co-ords
+
+  Wimp_GetPointerInfo(&mouse);
+
+  x = mouse.pos.x;
+  y = mouse.pos.y;
+
+  SWI(0, 2, SWI_OS_Mouse, &x, &y);
+
+  // Reposition the drag icon
+
+  Window_GetCoords(ref->win.main, &mainCoords);
+
+  x = x - mainCoords.screenrect.min.x;
+  y = y - mainCoords.screenrect.max.y;
+
+  E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main, ICON_DRAGGER,
+    x, y, x + 50, y + 50));
+
+  Icon_SetText(ref->win.main, ICON_DRAGGER, "");
+
+  // Resize the window
+
+  Window_GetInfo(ref->win.main, &winInfo);
+
+  sprintf(text, "[%d , %d] (%d , %d)", x, y, winInfo.block.screenrect.min.x, winInfo.block.screenrect.max.x);
+  Icon_SetText(ref->win.main, ICON_STATUS, text);
+
+  // Reopen the main window
+  winOpenBlock.screenrect = winInfo.block.screenrect;
+  winOpenBlock.scroll     = winInfo.block.scroll;
+  winOpenBlock.window = ref->win.main;
+  winOpenBlock.behind = winInfo.block.behind;
+  //winOpenBlock.openblock.screenrect.max.x = mainCoords.screenrect.max.x;
+  // event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
+  //winOpenBlock.openblock.screenrect.min.y = -(rect->max.y - rect->min.y);
+  //winOpenBlock.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
+  //winOpenBlock.openblock.screenrect.min.x = mainCoords.screenrect.min.x;
+  winOpenBlock.screenrect.min.x = x;
+  winOpenBlock.screenrect.max.y = y;
+  Wimp_OpenWindow(&winOpenBlock);
+
+
+  //E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main, ICON_DRAGGER,
+  //  mainCoords.screenrect.max.x - 50,
+  //  mainCoords.screenrect.min.y,
+  //  mainCoords.screenrect.max.x,
+  //  mainCoords.screenrect.min.y + 50));
+}
+#endif
+
+BOOL pollCloseWindow(event_pollblock *event, void *passed)
+{
+  struct reference *ref;
+
+  ref = (struct reference *)passed;
+
+  Wimp_CloseWindow(event->data.openblock.window);
+
+  if (event->data.openblock.window == ref->win.main)
+  {
+    Pane2_Hide(ref->win.main);
+  }
+
+  return(TRUE);
+}
+
+void updateTypeIcon(int number)
+{
+  char typetext[5];
+
+  switch (ref->gnet.array[number].type)
+  {
+    case GNET_INCOMING:
+      #ifdef ENABLE_QRP
+        if (ref->gnet.array[number].binary != BINARY_YES)
+          strcpy(typetext, "I/-");
+        else
+          switch (ref->gnet.array[number].peerType)
+          {
+            case LEGACY:
+              strcpy(typetext, "I/N");
+              break;
+
+            case ULTRAPEER:
+              strcpy(typetext, "I/U");
+              break;
+
+            case LEAF:
+              strcpy(typetext, "I/L");
+              break;
+          }
+      #else
+        strcpy(typetext, "In");
+      #endif
+      break;
+    case GNET_PONGING:
+      strcpy(typetext, "Pong");
+      break;
+    case GNET_OUTGOING:
+      #ifdef ENABLE_QRP
+        if (ref->gnet.array[number].binary != BINARY_YES)
+          strcpy(typetext, "O/-");
+        else
+          switch (ref->gnet.array[number].peerType)
+          {
+            case LEGACY:
+              strcpy(typetext, "O/N");
+              break;
+
+            case ULTRAPEER:
+              strcpy(typetext, "O/U");
+              break;
+
+            case LEAF:
+              strcpy(typetext, "O/L");
+              break;
+          }
+      #else
+        strcpy(typetext, "Out");
+      #endif
+      break;
+    case GNET_HOSTCACHE:
+      strcpy(typetext, "Host");
+      break;
+    case GNET_GWEBCACHE:
+      strcpy(typetext, "GWeb");
+      break;
+    case GNET_DOWNLOAD:
+      strcpy(typetext, "Down");
+      break;
+    case GNET_UPLOAD:
+      strcpy(typetext, "Up");
+      break;
+    case GNET_FIREWALL:
+      strcpy(typetext, "Fire");
+      break;
+    default:
+      strcpy(typetext, "???");
+      break;
+  }
+
+  strcpy(ref->gnet.array[number].typetext, typetext);
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    Icon_SetText(ref->win.gnet, ref->gnet.array[number].icon + 1,
+                      typetext);
+}
+
+void gnetIconFlags(struct icon *icon, int position)
+{
+  icon->miny = -40 * (position + 1);
+  icon->maxy  = -40 * position;
+  icon->flags = 0x0700B131;
+}
+
+int createHostIcon(int number)
+{
+  int                    icon_no;
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx = 0;
+  icon.maxx = 262;
+  gnetIconFlags(&icon, ref->gnet.array[number].position);
+
+  indir.text       = ref->gnet.array[number].iptext;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = strlen(ref->gnet.array[number].iptext);
+
+  icon.data.indir  = indir;
+  create.win       = ref->win.gnet;
+  create.icon      = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 1, 0x400C2, 0, &create, &icon_no));
+
+  return icon_no;
+}
+
+void createTypeIcon(int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 262;
+  icon.maxx  = 352;
+  gnetIconFlags(&icon, ref->gnet.array[number].position);
+  indir.text       = ref->gnet.array[number].typetext;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 5;
+
+  icon.data.indir = indir;
+  create.win  = ref->win.gnet;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+
+  updateTypeIcon(number);
+}
+
+void createVendorIcon(int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 352;
+  icon.maxx  = 650;
+  gnetIconFlags(&icon, ref->gnet.array[number].position);
+  indir.text       = ref->gnet.array[number].vendor;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 33;
+
+  icon.data.indir = indir;
+  create.win  = ref->win.gnet;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void createStatusIcon(int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 650;
+  icon.maxx  = 972;
+  gnetIconFlags(&icon, ref->gnet.array[number].position);
+  indir.text       = ref->gnet.array[number].statustext;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 65;
+
+  icon.data.indir = indir;
+  create.win  = ref->win.gnet;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void gnetDisplay(int number)
+{
+  int                    icon_no, i, position;
+
+  position = ref->gnet.current + 1;
+
+  ref->gnet.current                = position;
+  ref->gnet.array[number].position = position;
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+  {
+    // Create 'Host' icon
+
+    icon_no = createHostIcon(number);
+    ref->gnet.array[number].icon = icon_no;
+
+    // Create 'Type' icon
+
+    createTypeIcon(number);
+
+    // Create 'Vendor' icon
+
+    createVendorIcon(number);
+
+    // Create 'Status' icon
+
+    createStatusIcon(number);
+
+    // Redraw icons
+    for (i = icon_no; i < icon_no + 4; i++)
+    {
+      Wimp_SetIconState(ref->win.gnet, i, 0, 0);
+    }
+  }
+}
+
+void redisplayGnets(void)
+{
+  int         i;
+  struct gnet *gnet;
+
+  #ifdef DEBUG_ONLYSTARTUP
+    return;
+  #endif
+
+  i = 0;
+
+  do
+  {
+    gnet = &ref->gnet.array[i];
+
+    if (gnet->status != STATUS_DOINGSODALL)
+    {
+      // We have found an active icon
+
+      // errorReport(0, "Displaying icon %d", i);
+
+      gnet->icon = createHostIcon(i);
+      createTypeIcon  (i);
+      createVendorIcon(i);
+      createStatusIcon(i);
+    }
+
+    i++;
+  } while (i < ref->gnet.gnetarraysize);
+}
+
+void wimp_error(os_error *er)
+{
+  errorReport(er->errnum, "%s", er->errmess);
+}
+
+int connectionFromIconBase(int iconbase)
+{
+  int i, pos = -1;
+
+  for (i = 0; i < ref->gnet.gnetarraysize; i++)
+  {
+    if ((ref->gnet.array[i].status != STATUS_DOINGSODALL) &&
+        (ref->gnet.array[i].icon   == iconbase))
+    {
+      pos = i;
+      break;
+    }
+  }
+
+  return pos;
+}
+
+void setUserAgent(int num, char agent[])
+{
+  struct gnet *gnet;
+  gnet = &ref->gnet.array[num];
+
+  copyText(gnet->vendor, sizeof(gnet->vendor), agent);
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    Wimp_SetIconState(ref->win.gnet, gnet->icon + 2, 0, 0);
+}
+
+void setStatusText(int num, char string[])
+{
+  struct gnet *gnet;
+  gnet = &ref->gnet.array[num];
+
+  // If we are dying, we don't want any more status reports otherwise the
+  // reason we're dying will be erased
+
+  if (gnet->status == STATUS_DYING)
+    return;
+
+  copyText(gnet->statustext, sizeof(gnet->statustext), string);
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    Wimp_SetIconState(ref->win.gnet, gnet->icon + ICONLIST_GNET - 1, 0, 0);
+
+  debug(DEBUG_GUI, DEBUG_WORKINGS, "Setting status text: %s\n", string);
+}
+
+void setDownloadStatusText(int num, char string[])
+{
+  struct download    *download;
+  window_handle win;
+
+  download = &ref->gnet.download[num];
+
+  copyText(download->info, sizeof(download->info), string);
+
+  if (ref->win.viewing == ICON_DOWNLOADS)
+  {
+    if (download->queued)
+      win = ref->win.downqueue;
+    else
+      win = ref->win.download;
+
+    Wimp_SetIconState(win, download->icon + ICONLIST_DOWNLOADS - 1, 0, 0);
+  }
+
+  debug(DEBUG_GUI, DEBUG_AUTOACTION,
+        "Setting download status text: %s\n", string);
+}
+
+void setTransferStatusText(int num, char string[], int type)
+{
+  // Set the status text (info) of an upload or download
+
+  int                icon;
+  char               *info;
+  window_handle win = -1;
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+      info = ref->gnet.download[num].info;
+      icon = ref->gnet.download[num].icon + ICONLIST_DOWNLOADS - 1;
+
+      if (ref->win.viewing == ICON_DOWNLOADS)
+      {
+        if (ref->gnet.download[num].queued)
+          win = ref->win.downqueue;
+        else
+          win = ref->win.download;
+      }
+      break;
+
+    case ICON_UPLOADS:
+      info = ref->gnet.upload[num].info;
+      icon = ref->gnet.upload[num].icon + ICONLIST_UPLOADS - 1;
+
+      if (ref->win.viewing == ICON_UPLOADS)
+        win  = ref->win.upload;
+
+      break;
+
+    default:
+      // C suppressor
+      return;
+      break;
+  }
+
+  copyText(info, 64, string);
+
+  if (win != -1)
+    Wimp_SetIconState(win, icon, 0, 0);
+
+  debug(DEBUG_GUI, DEBUG_AUTOACTION,
+        "Setting transfer status text (Type %d, Num %d): %s\n",
+        type, num, string);
+}
+
+void updateSentReceived(int num)
+{
+  char tempstring[32];
+
+  sprintf(tempstring, "Active [%d / %d]", ref->gnet.array[num].received,
+          ref->gnet.array[num].sent);
+
+  setStatusText(num, tempstring);
+}
+
+BOOL keyPressed(event_pollblock *event)
+{
+  int           entries;
+  char          tempstring[129], found = FALSE;
+  key_block     *keyblock;
+  window_handle win;
+
+  keyblock = &event->data.key;
+
+  win = keyblock->caret.window;
+
+  if (win == ref->win.main)
+  {
+    switch (keyblock->caret.icon)
+    {
+      case ICON_MONITOR_NUMWRITE:
+        if (keyblock->code == 13)
+        {
+          // We have chosen how many entries to display in the monitor
+
+          Icon_GetText(ref->win.main, ICON_MONITOR_NUMWRITE,
+                       tempstring);
+
+          if (sscanf(tempstring, "%d", &entries) == EOF)
+          {
+            errorReport(0, "You may only enter an integer in this icon");
+          }
+          else
+          {
+            monitorReInit(entries);
+            monitorView();
+          }
+
+          found = TRUE;
+        }
+        break;
+
+      case ICON_SEARCH_NEWWRITE:
+        if (keyblock->code == 13)
+        {
+          // A new search has been entered
+
+          Icon_GetText(ref->win.main, ICON_SEARCH_NEWWRITE,
+                       tempstring);
+
+          newSearch(tempstring);
+
+          found = TRUE;
+        }
+        break;
+    }
+  }
+
+  if (!found)
+    Wimp_ProcessKey(keyblock->code);
+
+  return TRUE;
+}
+
+void updateStatusIcons(char type)
+{
+  char tempstring[10];
+
+  switch (type)
+  {
+    case GNETS:
+      // Gnutellanet connections
+
+      #ifdef ENABLE_PRO
+        // We don't display the number of Gnutellanet connections in
+        // Pro mode
+      #else
+        sprintf(tempstring, "%d/%d", ref->gnet.connected,
+                ref->gnet.connected + ref->gnet.trying);
+        Icon_SetText(ref->win.main, ICON_STATUS_GNETS, tempstring);
+      #endif
+      break;
+
+    case DOWNLOADS:
+      // Downloads
+
+      #ifdef ENABLE_PRO
+        snprintf(tempstring, 3, "%d", ref->gnet.downloads);
+        Icon_SetText(ref->win.main, ICON_STATUS_DOWNLOADS, tempstring);
+
+        if (ref->gnet.downloads <= 0)
+          Icon_AlterValidation(ref->win.main, ICON_STATUS_DOWNLOADS_ICON,
+                               "Sdownloadsno");
+        else
+          Icon_AlterValidation(ref->win.main, ICON_STATUS_DOWNLOADS_ICON,
+                               "Sdownloads");
+      #else
+        sprintf(tempstring, "%d/%d", ref->gnet.downloads,
+                ref->gnet.downloads + ref->gnet.dl_trying);
+        Icon_SetText(ref->win.main, ICON_STATUS_DOWNLOADS, tempstring);
+      #endif
+      break;
+
+    case UPLOADS:
+      // Uploads
+
+      #ifdef ENABLE_PRO
+        snprintf(tempstring, 3, "%d", ref->gnet.uploads);
+        Icon_SetText(ref->win.main, ICON_STATUS_UPLOADS, tempstring);
+
+        if (ref->gnet.uploads <= 0)
+          Icon_AlterValidation(ref->win.main, ICON_STATUS_UPLOADS_ICON,
+                               "Suploadsno");
+        else
+          Icon_AlterValidation(ref->win.main, ICON_STATUS_UPLOADS_ICON,
+                               "Suploads");
+      #else
+        sprintf(tempstring, "%d/%d", ref->gnet.uploads,
+                ref->gnet.uploads + ref->gnet.ul_trying);
+        Icon_SetText(ref->win.main, ICON_STATUS_UPLOADS, tempstring);
+      #endif
+  }
+}
+
+
+void checkWindowHeight(window_handle win, int height)
+{
+  int minx, miny, maxx, maxy, minheight;
+
+  if (win == ref->win.gnet && ref->win.viewing == ICON_GNUTELLANET)
+    minheight = 592;
+  else if (win == ref->win.search && ref->win.viewing == ICON_SEARCH)
+    minheight = 592;
+  else if (win == ref->win.smon && ref->win.viewing == ICON_MONITOR)
+    minheight = 636;
+  else if ((win == ref->win.download || win == ref->win.downqueue) &&
+           ref->win.viewing == ICON_DOWNLOADS)
+    minheight = 300;
+
+  else if (win == ref->win.upload && ref->win.viewing == ICON_UPLOADS)
+    minheight = 500;
+  else
+  {
+    errorReport(0, "Could not set minimum window height");
+    return;
+  }
+
+  if (height < minheight)
+    height = minheight;
+
+  // Set window dimensions
+
+  minx = 0;
+  miny = -height;
+  maxx = 972;
+  maxy = 0;
+
+  Window_SetExtent(win, minx, miny, maxx, maxy);
+}
+
+void message_TaskInit(event_pollblock *event, void *passed)
+{
+  struct reference *ref;
+
+  ref = (struct reference *)passed;
+
+  if (strncmp(&event->data.message.data.bytes[8], "Filer Action Window",
+      19) == 0)
+    filerActionReply(event);
+}
+
+void sendURL(char *url)
+{
+  message_block block;
+
+  block.header.size    = 256;
+  block.header.sender  = event_taskhandle;      // Task handle
+  block.header.myref   = 0;                     // My reference
+  block.header.yourref = 0;                     // Your reference
+  block.header.action  = 0x4AF80;               // Send URL
+
+  strcpy(&block.data.bytes[0], url);
+
+  Wimp_SendMessage(event_USERMESSAGERECORDED, &block, 0, 0);
+}
+
+BOOL message_URLOpen(event_pollblock *event, void *ref)
+{
+  // Called when no URL handler is loaded
+
+  char url[280];
+
+  if (event->type == 19)
+  {
+    sprintf(url, "URLOpen_http %s", &event->data.bytes[0]);
+
+    Wimp_StartTask(url);
+  }
+
+  return TRUE;
+}
+
+BOOL message_MenusDeleted(event_pollblock *event, void *passed)
+{
+  // Called when we receive a Message_MenusDeleted message, i.e. one
+  // of our menus has just been closed
+
+  ref->menu.current = NULL;
+
+  return TRUE;
+}
+
+BOOL message_UserMessage(event_pollblock *event, void *passed)
+{
+  switch (event->type)
+  {
+    // Catch User Messages (17)
+
+    case event_USERMESSAGE:
+      switch (event->data.message.header.action)
+      {
+        case message_QUIT:
+          debug(DEBUG_GUI, DEBUG_ACTION, "Quit message received\n");
+          shutdown();
+          break;
+
+        case message_MENUSDELETED:
+          return message_MenusDeleted(event, passed);
+          break;
+
+        default:
+          break;
+      }
+      break;
+
+    // Catch Recorded User Messages (18)
+
+    case event_USERMESSAGERECORDED:
+      switch (event->data.message.header.action)
+      {
+        case message_HELPREQUEST:
+          helpRequest(event);
+          break;
+
+        default:
+          break;
+      }
+      break;
+
+    // Catch User MessageAcks (19)
+
+    case event_USERMESSAGEACK:
+      switch (event->data.message.header.action)
+      {
+        case 0x4AF80:// Message_URLOpen
+          return message_URLOpen(event, passed);
+          break;
+
+        default:
+          break;
+      }
+
+    default:
+      break;
+  }
+
+  return FALSE;
+}
+
+//////////////////////
+//// STATUS ICONS ////
+//////////////////////
+
+void updateStatusIconGnutella(int lighton)
+{
+  int ultrapeers_aim, connected_ultrapeer;
+
+  ultrapeers_aim      = ref->gnet.settings.ultrapeers_aim;
+  connected_ultrapeer = ref->gnet.connected_ultrapeer;
+
+  if (!ref->gnet.settings.pro)
+    return;
+
+  if (clientMode() == LEGACY)
+  {
+    if (ref->gnet.settings.gnet_min == 0 &&
+        ref->gnet.connected == 0)
+    {
+      // Not trying to connect
+
+      Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Slegacygrey");
+    }
+    else if (ref->gnet.connected >= ref->gnet.settings.gnet_min)
+    {
+      // Connected
+
+      Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Slegacy");
+    }
+    else
+    {
+      // Connection in progress
+
+      if (lighton)
+        Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Slegacy");
+      else
+        Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "");
+    }
+  }
+  else
+  {
+    if (ultrapeers_aim == 0 && connected_ultrapeer == 0)
+    {
+      // Not trying to connect
+
+      Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Sleafgrey");
+    }
+    else if ((ultrapeers_aim >= 3 && connected_ultrapeer >= 2) ||
+              connected_ultrapeer >= ultrapeers_aim)
+    {
+      // Connected enough to use
+
+      Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Sleaf");
+    }
+    else
+    {
+      // Connection in progress
+
+      if (lighton)
+        Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "Sleaf");
+      else
+        Icon_AlterValidation(ref->win.main, ICON_GNUTELLA, "");
+    }
+  }
+}
+
+void updateStatusIconConnection(int lighton)
+{
+  // The connection icon. 'disconnected' if it's there are no active
+  // connections and none attempted, 'passiveb' if we're presently passive
+  // and 'activeb' if we're active
+
+  if (!ref->gnet.settings.pro)
+    return;
+
+  if (ref->gnet.connected == 0 &&
+      ((clientMode() == LEGACY && ref->gnet.settings.gnet_min == 0) ||
+       (clientMode() != LEGACY && ref->gnet.settings.ultrapeers_aim == 0)))
+  {
+    Icon_AlterValidation(ref->win.main, ICON_CONNECTION, "Sdisconnected");
+  }
+  else if (ref->gnet.firewallChecking)
+  {
+    if (lighton)
+      Icon_AlterValidation(ref->win.main, ICON_CONNECTION, "Spassiveb");
+    else
+      Icon_AlterValidation(ref->win.main, ICON_CONNECTION, "");
+  }
+  else
+  {
+    if (ref->gnet.firewalled)
+      Icon_AlterValidation(ref->win.main, ICON_CONNECTION, "Spassiveb");
+    else
+      Icon_AlterValidation(ref->win.main, ICON_CONNECTION, "Sactiveb");
+  }
+}
+
+void updateStatusIconShare(int lighton)
+{
+  if (!ref->gnet.settings.pro)
+    return;
+
+  if (ref->gui.fileHash.id == -1)
+  {
+    if (ref->gnet.filestore.entries == 0)
+      Icon_AlterValidation(ref->win.main, ICON_SHARE, "Snotsharing");
+    else
+      Icon_AlterValidation(ref->win.main, ICON_SHARE, "Ssharing");
+  }
+  else
+  {
+    // We are hashing
+
+    if (lighton)
+      Icon_AlterValidation(ref->win.main, ICON_SHARE, "Shashing");
+    else
+      Icon_AlterValidation(ref->win.main, ICON_SHARE, "");
+  }
+}

@@ -1,0 +1,12 @@
+#define DEFAULT_ULTRAPEERS 3
+#define DEFAULT_TRYMAX 20
+
+extern filing_objtype Filing_GetObjType(char *file);
+extern void incomingInit(void);
+extern void setupCore(void);
+extern void choicesError(char *error);
+extern void choicesInput(FILE *file, char *search, char *output);
+extern void rewriteChoicesVersion(FILE *file);
+extern void setupReadConfig(void);
+extern void showConfig(void);
+extern void setupIconEntries(void);

@@ -1,0 +1,204 @@
+// GUI Monitor functions
+
+#include "cocognut.h"
+#include "gui_monitor.h"
+#include "connection_lib.h"
+
+#include "gui_main.h"
+
+void monitorReInit(int entries)
+{
+  void *oldIndir;
+  //void *newIndir;
+  int  i, difference;
+
+  oldIndir = ref->monitor.indir;
+  ref->monitor.indir = calloc(entries, MONITOR_INDIRSIZE);
+
+  // Copy the old memory details across
+
+  difference = entries - ref->monitor.entries;
+
+  if (difference >= 0)
+  {
+    // There are more entries in this monitor than the old one
+
+    memcpy(ref->monitor.indir + (difference * MONITOR_INDIRSIZE),
+           oldIndir, ref->monitor.entries * MONITOR_INDIRSIZE);
+
+    if (ref->win.viewing == ICON_MONITOR)
+    {
+    }
+  }
+  else
+  {
+    // There are less entries than before
+
+    memcpy(ref->monitor.indir, oldIndir - (difference * MONITOR_INDIRSIZE),
+           entries * MONITOR_INDIRSIZE);
+  }
+
+  free(oldIndir);
+
+  //newIndir = realloc(ref->monitor.indir, entries * MONITOR_INDIRSIZE);
+
+  if (ref->monitor.indir == NULL)
+  {
+    errorReport(0, "Monitor allocation failed");
+    ref->monitor.active = FALSE;
+    return;
+  }
+
+  // difference = entries - ref->monitor.entries;
+
+  /*
+
+    'New code' - old code was better!
+
+  if (difference >= 0)
+  {
+    // There are more entries in this monitor than the old one
+
+    if (ref->win.viewing == ICON_MONITOR)
+    {
+      E(_swix(Wimp_ForceRedraw, _INR(0,5), ref->win.smon,
+        0, -44 * entries, 972, -44 * ref->monitor.entries));
+    }
+
+    // Zero all the other data
+
+    memset(newIndir + (ref->monitor.entries * MONITOR_INDIRSIZE), 0,
+           difference * MONITOR_INDIRSIZE);
+  }
+
+  ref->monitor.indir = newIndir;
+  */
+
+  if (ref->win.viewing == ICON_MONITOR)
+  {
+    // We have to delete all the previous icons
+
+    for (i = 1; i <= ref->monitor.entries; i++)
+    {
+      Wimp_DeleteIcon(ref->win.smon, i);
+
+      // Wimp_ForceRedraw
+
+      E(SWI(5, 0, 0x400D1, ref->win.smon,
+        0, -44 * i, 972, -44 * (i - 1)));
+    }
+
+    checkWindowHeight(ref->win.smon, ref->monitor.entries * 44);
+  }
+
+  ref->monitor.active  = TRUE;
+  ref->monitor.entries = entries;
+}
+
+void monitorInit(void)
+{
+  ref->monitor.indir   = calloc(1, MONITOR_INDIRSIZE);
+  ref->monitor.entries = 1;
+
+  if (ref->monitor.indir == NULL)
+  {
+    errorReportFatal(0, "Monitor allocation failed. Quitting.");
+  }
+
+  monitorReInit(MONITOR_ENTRIES);
+}
+
+void monitorView(void)
+{
+  int                    entries, i;
+  char                   tempstring[4];
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  entries = ref->monitor.entries;
+
+  // Create the icons
+
+  icon.minx = 0;
+  icon.maxx = 972;
+  icon.flags = 0x17000111;
+
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = MONITOR_INDIRSIZE;
+
+  for (i = 0; i < entries; i++)
+  {
+    icon.miny = -44 * (i + 1);
+    icon.maxy = -44 * i;
+
+    indir.text      = &ref->monitor.indir[MONITOR_INDIRSIZE * i];
+    icon.data.indir = indir;
+
+    create.win  = ref->win.smon;
+    create.icon = icon;
+
+    // Wimp_CreateIcon
+
+    E(SWI(2, 0, 0x400C2, 0, &create));
+  }
+
+  if (ref->monitor.active)
+    Icon_Select(ref->win.main, ICON_MONITOR_ENABLED);
+  else
+    Icon_Deselect(ref->win.main, ICON_MONITOR_ENABLED);
+
+  sprintf(tempstring, "%d", ref->monitor.entries);
+  Icon_SetText (ref->win.main, ICON_MONITOR_NUMWRITE, tempstring);
+  Icon_SetCaret(ref->win.main, ICON_MONITOR_NUMWRITE);
+  checkWindowHeight(ref->win.smon, ref->monitor.entries * 44);
+}
+
+void monitorNewEntry(char entry[])
+{
+  char *location, *local;
+  int i, entries;
+
+  entries = ref->monitor.entries;
+
+  if (!ref->monitor.active || entries == 0)
+    return;
+
+  // Copy all the memory 'up'
+
+  for (i = 0; i < entries - 1; i++)
+  {
+    location = &ref->monitor.indir[i * MONITOR_INDIRSIZE];
+
+    memcpy(location, location + MONITOR_INDIRSIZE, MONITOR_INDIRSIZE);
+  }
+
+  // Set the text at the bottom
+
+  local = charsetToLocal(entry, NULL);
+  copyText(&ref->monitor.indir[(entries - 1) * MONITOR_INDIRSIZE],
+           MONITOR_INDIRSIZE, local ? local : "");
+  free(local);
+
+  if (ref->win.viewing == ICON_MONITOR)
+  {
+    // Redraw the icons
+
+    // Wimp_ForceRedraw
+
+    E(SWI(5, 0, 0x400D1, ref->win.smon,
+          0, -44 * entries, 972, 0));
+  }
+}
+
+void monitorEnabledClicked(void)
+{
+  BOOL selected;
+
+  selected = Icon_GetSelect(ref->win.main, ICON_MONITOR_ENABLED);
+
+  if (selected)
+    ref->monitor.active = TRUE;
+  else
+    ref->monitor.active = FALSE;
+}

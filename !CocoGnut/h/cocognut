@@ -1,0 +1,1056 @@
+// Module on/off options
+
+#define ENABLE_FILESTORE
+//#define ENABLE_UPGRADE
+//#define ENABLE_RESIZE
+#define ENABLE_NETLIB
+#define ENABLE_NEWCORE
+#define ENABLE_DATABASE
+#define ENABLE_QRP
+#define ENABLE_VENDOR
+#define ENABLE_PRO
+#define ENABLE_DONATE
+
+// Filestore searching method:
+//   1 is the old strstr method
+//   2 is the SQLite method
+
+#define SEARCH_METHOD_1
+
+//#define DEBUG_ONLYSTARTUP
+
+#include <stdio.h>
+#include <kernel.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define filing_MAXLEAFNAMELEN 256
+
+//#include "DeskLib:BackTrace.h"
+#include "DeskLib:Core.h"
+#include "DeskLib:Dialog2.h"
+#include "DeskLib:Drag.h"
+#include "DeskLib:Event.h"
+#include "DeskLib:EventMsg.h"
+#include "DeskLib:Error.h"
+#include "DeskLib:File.h"
+#include "DeskLib:Filing.h"
+#include "DeskLib:Handler.h"
+#include "DeskLib:Hourglass.h"
+#include "DeskLib:Icon.h"
+#include "DeskLib:KernelSWIs.h"
+#include "DeskLib:Menu.h"
+#include "DeskLib:Msgs.h"
+#include "DeskLib:Pane.h"
+#include "DeskLib:Pane2.h"
+#include "DeskLib:Resource.h"
+#include "DeskLib:Screen.h"
+#include "DeskLib:Sprite.h"
+#include "DeskLib:SWI.h"
+#include "DeskLib:Template.h"
+#include "DeskLib:Time.h"
+#include "DeskLib:Wimp.h"
+#include "DeskLib:WimpSWIs.h"
+#include "DeskLib:Window.h"
+#include "SQLite:sqlite.h"
+
+#include "debug.h"
+#include "wire.h"
+#include "charset.h"
+#include "netstream.h"
+
+#ifdef ENABLE_DATABASE
+  #include "hashfuncs.h"
+#endif
+
+#ifdef ENABLE_NETLIB
+  #include "EasyNet:EasyNet.h"
+#endif
+
+#define MimeMap_Translate       0x50B00
+
+#define ESocket_ConnectToHost   0x51C00
+#define ESocket_CheckState      0x51C01
+#define ESocket_Forget          0x51C02
+#define ESocket_SendLine        0x51C03
+#define ESocket_ReadLine        0x51C04
+#define ESocket_SendData        0x51C05
+#define ESocket_ReadData        0x51C06
+#define ESocket_Closed          0x51C07
+#define ESocket_Listen          0x51C08
+#define ESocket_Accept          0x51C09
+#define ESocket_ConnectionName  0x51C0A
+#define ESocket_Monitor         0x51C0B
+#define ESocket_ResetMonitor    0x51C0C
+#define ESocket_OurAddress      0x51C0D
+#define ESocket_DecodeState     0x51C0E
+#define ESocket_TaskAssociation 0x51C0F
+#define ESocket_ConnectToAddr   0x51C10
+#define ESocket_TheirAddress    0x51C11
+
+#define FilerAction_SendSelectedDirectory 0x40F80
+#define FilerAction_SendSelectedFile      0x40F81
+#define FilerAction_SendStartOperation    0x40F82
+
+#define VERSION      "2.0.0"
+#define VERSION_DATE "2.0.0 (24th December 2026)"
+#define VERSIONINT   122 // Of the Choices file, which 2.0.0 did not change
+
+#define FORCE_UPLOADCLEAR
+
+#define TRUE  1
+#define FALSE 0
+
+#define NORMAL    0
+#define HOSTCACHE 1
+
+#define GNETS     0
+#define DOWNLOADS 1
+#define UPLOADS   2
+
+// (Semi)-Configurable things
+
+#define MAX_GNETS 34    // Maximum GnutellaNet connections
+#define PRIORITY_GNETS 2 // GnutellaNet connections reserved for GWebCaches
+#define MAX_TRIES 500   // Maximum stored hostcaches
+#define TRIES_BUFFER 50 // The last TRIES_BUFFER entries of MAX_TRIES
+                          // are the buffer
+#define MAX_FAILS 2     // Maximum #times a try can fail to connect
+#define MAX_GWEBCACHES 128 // Maximum number of GWebCaches
+#define MAX_ULTRAPEERS 4 // Maximum number of Ultrapeers to connect to
+
+#define SEARCH_ENTRIES    32
+#define SEARCH_DEFAULT    64 // Default number of search returns
+
+#define TIMEOUT_CONNECT 1000       // Timeout on status 'Connecting...'
+#define TIMEOUT_GWEB_CONNECT 2000  // Timeouts for GWebCaches (they have to
+                                   // resolve as well)
+#define TIMEOUT_HEADERS 2500       // Timeout when receiving headers
+#define TIMEOUT_BINARY  2000       // Timeout in binary mode
+#define TIMEOUT_TRANS_CONNECT 6000 // Timeout for transfer connecting
+#define TIMEOUT_TRANS_DATA    6000 // Timeout for transfer data
+#define TIMEOUT_PINGSENT 6000      // Timeout after a probe has been sent
+
+#define DELAY_GWEBIP 60 // Number of seconds before we will ask a GWebCache
+                        // for more IPs if we can't get a connection
+
+#define DELAY_RETRYHOST 60000    // Time before a host that turned us away is
+                                 // tried again (10 minutes)
+#define DELAY_RETRYCACHE 360000  // Time before a host cache is asked again.
+                                 // Many ban those who ask more than hourly
+#define MAX_RESULTS 5000         // Most results kept for one search
+
+// Things which don't really work
+
+// Enable vectors for the Gnutellanet connections
+#define UNSTABLE_GNETVECTOR FALSE
+
+// Number of icons on a row of a list
+
+#define ICONLIST_GNET      4
+#define ICONLIST_SEARCH    4
+#define ICONLIST_DOWNLOADS 4
+#define ICONLIST_UPLOADS   4
+
+// Longest line of headers. X-Try-Ultrapeers can be rather long
+
+#define MAX_LINE 8192
+
+// Never connect to a port below this because a stranger says so: mail servers
+// and the like live there, and they would see it as an attack from us
+
+#define LOWEST_PORT 1024
+
+// Icon handles
+
+#define ICON_GNUTELLANET 1
+#define ICON_UPLOADS     41
+#define ICON_DOWNLOADS   3
+#define ICON_SEARCH      4
+#define ICON_MONITOR     5
+#define ICON_STATISTICS  6
+#define ICON_GNUTELLA    34
+#define ICON_CONNECTION  35
+#define ICON_SHARE       36
+
+#ifdef ENABLE_PRO
+  #define ICON_LOGO_MAIN         0
+  #define ICON_GNUTELLANET_LABEL 42
+  #define ICON_UPLOADS_LABEL     43
+  #define ICON_DOWNLOADS_LABEL   44
+  #define ICON_SEARCH_LABEL      45
+  #define ICON_MONITOR_LABEL     46
+  #define ICON_STATISTICS_LABEL  47
+  #define ICON_DRAGGER           48
+#endif
+
+#define ICON_STATUS_GNETS     5
+#ifdef ENABLE_PRO
+  #define ICON_STATUS_DOWNLOADS_ICON 37
+  #define ICON_STATUS_DOWNLOADS 38
+  #define ICON_STATUS_UPLOADS_ICON 39
+  #define ICON_STATUS_UPLOADS 40
+#else
+  #define ICON_STATUS_DOWNLOADS 7
+  #define ICON_STATUS_UPLOADS   9
+#endif
+#define ICON_STATUS           2
+
+#define ICON_MONITOR_ENABLED  12
+#define ICON_MONITOR_NUMLABEL 13
+#define ICON_MONITOR_NUMWRITE 14
+
+#define ICON_GNET_MAX_WRITE   15
+#define ICON_GNET_MAX_UP      16
+#define ICON_GNET_MAX_DOWN    17
+#define ICON_GNET_MAX_LABEL   18
+#define ICON_GNET_MIN_WRITE   19
+#define ICON_GNET_MIN_UP      20
+#define ICON_GNET_MIN_DOWN    21
+#define ICON_GNET_MIN_LABEL   22
+#define ICON_GNET_LABEL       23
+#define ICON_GNET_ULTRA_LABEL 29
+#define ICON_GNET_ULTRA_WRITE 30
+#define ICON_GNET_ULTRA_UP    31
+#define ICON_GNET_ULTRA_DOWN  32
+
+#define ICON_SEARCH_CURLABEL  24
+#define ICON_SEARCH_CURTEXT   25
+#define ICON_SEARCH_MENU      26
+#define ICON_SEARCH_NEWWRITE  27
+#define ICON_SEARCH_NEWLABEL  28
+
+#define ICON_STATS_RENTRIES   46
+#define ICON_STATS_RSIZE      47
+#define ICON_STATS_RESTIMATION 52
+#define ICON_STATS_FENTRIES   48
+#define ICON_STATS_FSIZE      49
+#define ICON_STATS_FLASTED    50
+
+// Messages
+
+#define DESCRIPTOR_SIZE WIRE_HEADER
+
+// Error handling
+
+extern void wimp_error(os_error *er);
+#define E(a) if ((a)!=NULL) {swiError(a);}
+
+// Debugging functions (in main)
+
+extern void swiError(os_error *er);
+
+// Static variables
+
+extern struct reference *ref;
+
+                      ///////////////////////////////
+                      /// GnutellaNet Connections ///
+                      ///////////////////////////////
+
+// An individual GnutellaNet connection
+
+// Status types:
+
+#define STATUS_FAKED      -1
+#define STATUS_DOINGSODALL 0 // Empty
+#define STATUS_DYING       1 // Connection failed - will be deleted
+#define STATUS_RESERVED    2 // Allocated, but nothing done with it yet
+#define STATUS_RESOLVING   3
+#define STATUS_CONNECTING  4
+#define STATUS_CONNECTED   5
+#define STATUS_STOPPED     6
+#define STATUS_COMPLETED   7
+#define STATUS_PUSHSENT    8
+#define STATUS_CHECKING    9 // Downloaded, comparing it with its hash
+
+// gnutellanet.c, function removeConnection(...) must be updated every
+// time this struct is changed
+
+struct gnet_capabilities
+  {
+    // Stuff that's mentioned in HTTP Headers
+
+    int qrp;            // Query Routing
+    int vendor;         // Vendor-Messages
+    int acceptDeflate;  // It can decompress what we send
+    int sendsDeflate;   // It compresses what it sends
+
+    // Stuff that's mentioned in Vendor-Messages
+
+    int bear7;          // TCP Connect Back
+    int gtkg7;          // UDP Connect Back
+  };
+
+struct gnet
+  {
+
+    // Host/socket information
+
+    int      ip;
+    int      port;
+    int      socket;
+
+    // HTTP information
+
+    int      acceptCode;       // e.g. 200 (for GNUTELLA/0.6 200 OK)
+    char     acceptString[33]; // e.g. 503 Full
+
+    // Gnutellanet information
+
+    int      type;           // Incoming, outgoing, ponging or GWebCache
+    int      status;
+    int      timeout;
+    int      timeout_ping;   // Whether a ping has been sent or not
+    char     close_now[65];  // If not "", close with this as the reason as
+                             // soon as nothing is using the connection
+    int      peerType;       // Whether this is an Ultrapeer etc.
+
+    // Capabilities
+
+    struct gnet_capabilities capabilities;
+
+    // Messages being received, and data to be sent
+
+    struct netStream stream;
+    char     readBuf[2048];  // stream refers to this until it is all used
+
+    // Query Queue
+
+    unsigned int nextQueueTime;
+    unsigned int queueTimes[SEARCH_ENTRIES + 1];
+
+    // Statistics
+
+    int      received;       // Number of descriptors received
+    int      sent;           // Number of descriptors sent
+    int      dropped;        // Number of descriptors dropped
+
+    // GUI information
+
+    int      icon;           // Icon number of 'host' field
+    int      position;       // Position in list (0 = top)
+    char     selected;
+
+    // GUI texts
+
+    char     iptext[129];
+    char     typetext[5];    // Text saying what type of connection this is
+    char     vendor[33];
+    char     statustext[65];
+
+    // Connection initialisation
+
+    int      lines_read;     // Number of header lines read so far
+    int      version;        // Version of the client (multiplied by 100)
+    int      binary;         // 0 = communicating headers, 1 = binary data
+
+    // HTTP parameters
+
+    char     *url;           // URL (send this when we connect) Used only
+                             // with GWebCache at present
+  };
+
+// Types:
+
+#define GNET_INCOMING  0
+#define GNET_OUTGOING  1
+#define GNET_PONGING   2
+#define GNET_HOSTCACHE 3
+#define GNET_GWEBCACHE 4
+#define GNET_UNKNOWN   5
+#define GNET_DOWNLOAD  6
+#define GNET_UPLOAD    7
+#define GNET_UPDATE    8
+#define GNET_FIREWALL  9
+
+// Binary types
+
+#define BINARY_INIT  0
+#define BINARY_OK    1
+#define BINARY_YES   2
+#define BINARY_BYE   3 // Send 'BYE' message when we'd normally binarise
+#define BINARY_REPLY 4 // Waiting for the reply when we're a server
+
+// A GWebCache
+
+struct gwebcache
+  {
+    char     address[256];
+    int      asked;          // When we last asked it (0 for never)
+  };
+
+// A possible available IP/port
+
+struct try
+  {
+    char iptext[16];
+    int  ip;
+    int  port;
+    int  tried;        // When we last tried it (0 for never)
+  };
+
+// Descriptor types
+
+#define DESCRIPTOR_PING      0x00
+#define DESCRIPTOR_PONG      0x01
+#define DESCRIPTOR_BYE       0x02
+#define DESCRIPTOR_QRP       0x30
+#define DESCRIPTOR_VENDOR    0x31
+#define DESCRIPTOR_VENDORSTD 0x32
+#define DESCRIPTOR_PUSH      0x40
+#define DESCRIPTOR_QUERY     0x80
+#define DESCRIPTOR_QUERYHIT  0x81
+
+#define TTL_DEFAULT         4  // Ultrapeers decide how far queries go
+#define TTL_MAX             7
+
+// Non-descriptor types (0x100 and above)
+
+#define NONDESCRIPTOR_SERVENTID    0x100
+#define NONDESCRIPTOR_PONGFAIL     0x101
+#define NONDESCRIPTOR_QUERYHITFAIL 0x181
+#define NONDESCRIPTOR_PUSHFAIL     0x140
+
+                      ////////////////////////////////
+                      /// Main reference structure ///
+                      ////////////////////////////////
+
+struct menuitems
+  {
+    menu_ptr current;
+    menu_ptr iconbar;
+    menu_ptr gnet;
+    menu_ptr gnetsub;
+    menu_ptr debug;
+    menu_ptr search;
+    menu_ptr thissearch;
+    menu_ptr thissearchsub;
+    menu_ptr download;
+    menu_ptr downloadsub;
+    menu_ptr downqueue;
+    menu_ptr downqueuesub;
+    menu_ptr upload;
+    menu_ptr uploadsub;
+    menu_ptr uploadqueue;
+  };
+
+struct windows
+  {
+    int viewing;
+    window_handle main;
+    window_handle gnet_title;
+    window_handle gnet;
+    window_handle stats;
+    window_handle smon;
+    window_handle search;
+    window_handle search_title;
+    window_handle download;
+    window_handle download_title;
+    window_handle downqueue;
+    window_handle downqueue_title;
+    window_handle upload;
+    window_handle upload_title;
+    window_handle upqueue;
+    window_handle upqueue_title;
+    window_handle splash;
+    window_handle donate;
+    dialog2_block *info;
+    sprite_area   templateSprites;
+  };
+
+#define OUR_IP       0x000000FF // 0.0.0.255
+
+// Statistics
+
+struct stats_gnet
+  {
+    int pings;
+    int pongs;
+    int pongfails;
+    int queries;
+    int queryhits;
+    int queryhitfails;
+    int pushs;
+    int pushfails;
+    int total;
+    int totalfails;
+  };
+
+struct stats_core
+  {
+    int r_entries;
+    int r_size;
+    int r_estimation;
+    int f_entries;
+    int f_size;
+    int f_timelasted;
+  };
+
+struct stats
+  {
+    struct stats_gnet      incoming;
+    struct stats_gnet      outgoing;
+    struct stats_core      core;
+  };
+
+#define IN  0
+#define OUT 1
+
+struct monitor
+  {
+    char active;
+    int  entries;
+    char *indir;
+  };
+
+#define MONITOR_ENTRIES   14
+#define MONITOR_INDIRSIZE 100
+
+#define DONATE_UNSET      0
+#define DONATE_QUIET      -1
+#define DONATE_ALREADY    -2
+
+// Configuration and local variables
+
+struct config
+  {
+    int   ip;                       // This servent's IP address
+    int   port;                     // This servent's port
+    char  allow_incoming;           // Allow incoming connections?
+
+    char  gnet_min;                 // Minimum number of Gnets to keep
+    char  gnet_max;                 // Maximum number of Gnets to allow
+    char  ultrapeers_aim;           // Number of Ultrapeers to aim for
+    char  leaves_max;               // Maximum number of leaves to allow
+    char  ultrapeers_try;           // Number of simultaneous connection
+                                    // attempts
+    char  force_ip;                 // If we don't want to reset the IP
+
+    // GUI
+
+    int    windowLogo;               // 1 if we want to display the logo
+    time_t donate;                   // The donate status
+
+    // Sharing
+
+    char  *dir_download;            // Directory downloading files are stored
+    char  *dir_complete;            // Directory for complete downloads
+    struct dir *dir_shared;         // Ptr. to array of directories shared
+    int   speed;                    // This host's default speed
+
+    // Searching
+
+    int   queryDelay;               // Delay before sending a query again (s)
+    int   initQueryDelay;           // Delay for new connections
+
+    // Downloads
+
+    int   dl_max;                   // Maximum no. of simulataneous d/ls
+    int   dl_maxsingle;             // Maximum no. of simulatensous d/ls
+                                      // from a single host
+
+    // Uploads
+
+    int   ul_max;                   // Maximum no. of simulataneous d/ls
+    int   ul_maxsingle;             // Maximum no. of simulatensous d/ls
+                                      // from a single host
+
+    // Download retry time (ms)
+
+    int   retry_eof;                // Closed connection
+    int   retry_manual;             // Forced back into queue
+    int   retry_503;                // Busy
+    int   retry_error;              // Couldn't connect/error
+  };
+
+// Local variables
+
+struct settings
+  {
+    int   ip;                       // This servent's IP address
+    int   port;                     // This servent's port
+    char  allow_incoming;           // Allow incoming connections?
+
+    char  gnet_min;                 // Minimum number of Gnets to keep
+    char  gnet_max;                 // Maximum number of Gnets to allow
+    char  ultrapeers_aim;           // Number of Ultrapeers to aim for
+    char  leaves_max;               // Maximum number of leaves to allow
+    char  ultrapeers_try;           // Number of simultaneous connection
+                                    // attempts
+    char  force_ip;                 // If we don't want to reset the IP
+
+    // GUI
+
+    int    windowLogo;               // 1 if we want to display the logo
+    time_t donate;                   // The donate status
+
+    // 'Settings' struct only:
+
+    int   dirs;                     // Number of directories being shared
+    char  debugLevel;               // Debug level
+    char  debugReport;              // Level to errorReport from
+    int   debugFlags;               // Debug types
+    FILE  *debugHandle;             // Debug file handle
+
+    int   setup;                    // Whether CocoGnut has been setup or not
+    int   splashRemove;             // Time as to when the splash should go
+
+    int   pro;                      // Whether this is CocoGnut Pro
+
+    // Sharing
+
+    char  *dir_download;            // Directory downloading files are stored
+    char  *dir_complete;            // Directory for complete downloads
+    struct dir *dir_shared;         // Ptr. to array of directories shared
+    int   speed;                    // This host's default speed
+
+    // Searching
+
+    int   queryDelay;               // Delay before sending a query again (s)
+    int   initQueryDelay;           // Delay for new connections
+
+    // Downloads
+
+    int   dl_max;                   // Maximum no. of simulataneous d/ls
+    int   dl_maxsingle;             // Maximum no. of simulatensous d/ls
+                                      // from a single host
+
+    // Uploads
+
+    int   ul_max;                   // Maximum no. of simulataneous d/ls
+    int   ul_maxsingle;             // Maximum no. of simulatensous d/ls
+                                      // from a single host
+
+    // Download retry time (ms)
+
+    int   retry_eof;                // Closed connection
+    int   retry_manual;             // Forced back into queue
+    int   retry_503;                // Busy
+    int   retry_error;              // Couldn't connect
+  };
+
+// Individual search result array
+
+struct result
+  {
+    char   *filename;           // The filename as it was sent (UTF-8)
+    char   *localname;          // The same in our alphabet, to display
+    char   *fontname;           // For the UTF-8 font if that shows more, or NULL
+    int    index;               // The index on the host
+    long long size;             // File size in bytes
+    int    ip;                  // IP address in host byte order
+    int    port;                // Port number
+    char   selected;            // Whether it is selected (GUI only)
+    int    speed;               // Speeds (not regularly used)
+    char   info[3];             // P for push, B for busy
+    char   vendor[5];           // 4 byte vendor string (plus NULL)
+    char   flagPush;            // Whether the servent is Push only
+    char   flagBusy;            // Whether the servent is Busy
+    char   iptext[16];          // A textual representation of the IP
+    struct gnet_id serventid;   // 16 byte Gnutella UID
+    char   sha1[WIRE_SHA1];     // Hash of the file, or ""
+  };
+
+#define FLAG_PUSH         1
+#define FLAG_BUSY         4
+#define FLAG_HAVEUPLOADED 8
+#define FLAG_UPLOADSPEED  16
+#define FLAG_GGEP         32
+
+#define FILESTORE_DEFAULT 64 // Default number of filestore file entries
+#define FILESTORE_DIR_DEFAULT 32 // Default number of filestore dir entries
+
+// Current Searches array
+
+struct search
+  {
+    char           *searchtext;   // The text we're searching for
+    struct gnet_id messageid;     // The message ID of this search
+    int            results;       // Number of entries in the array
+    int            arraysize;     // Size of the actual array
+    int            windowpos;     // Y position of the window
+    struct result  *array;        // The actual array
+  };
+
+// Current downloads array
+
+#define MAX_DOWNLOADS  64
+#define MAX_FILESIZE   0xFFFFFFFEu // RISC OS has 32 bits for them
+#define DOWNLOAD_RETRY 60000 // 60000ms = 60s
+
+struct download
+  {
+    //
+
+    char   *filename;         // Filename as it was sent (UTF-8)
+    char   *localname;        // The same in our alphabet, to display
+    char   *fontname;         // For the UTF-8 font if that shows more, or NULL
+    char   *filename_riscos;  // RISC OS-converted filename only
+    char   *pathname;         // Full path filename of the song
+    int    index;             // Index of the song
+    char   flagPush;
+    char   flagBusy;
+    struct gnet_id serventid; // Servent identifier for pushes
+    char   sha1[WIRE_SHA1];   // Hash of the file, or ""
+
+    // Queuing / retrying
+
+    char   queued;            // Is this download currently queued?
+    int    retry;             // Time when we next must retry
+    int    retries;           // How many retries we've had
+
+    // Download status
+
+    char   accepted;          // Have we received a HTTP 200 OK line?
+    char   push;              // Is this transfer a push-initiated one?
+    char   part;              // PART_... below
+    unsigned int received;    // Number of bytes that are on the disc
+    unsigned int skip;        // Number of bytes to ignore, as we have them
+    unsigned int checked;     // Number of bytes compared with the hash
+    unsigned int size;        // Size of the whole file
+    int    status;            // Status, eg. Connected, Downloading etc.
+    int    binary;            // Binary type
+    int    timeout;           // Timeout value
+    int    file;              // File handle (c.bigfile), or 0
+
+    // Icon information
+
+    int    icon;              // Icon base number
+    int    position;          // Position in list (0 = top)
+    char   selected;          // Is this one selected?
+    char   info[64];          // Extra information to be displayed
+
+    // Connection information
+
+    int    ip;                // IP address
+    int    port;              // Port number
+    char   iptext[16];        // IP text
+    int    socket;            // Socket number
+  };
+
+#define PART_WHOLE    0 // We are being sent the whole file
+#define PART_UNKNOWN  1 // The part that we asked for, or so it says
+#define PART_RIGHT    2 // Its Content-Range agrees
+
+// Current uploads array
+
+#define MAX_UPLOADS  32
+#define UPLOAD_BUFFER 32768 // Give the upload buffer 32K
+
+struct upload
+  {
+    int    filenum;           // What file number is being uploaded
+    struct file *file;        // Pointer to file information
+    int    handle;            // File handle (c.bigfile), or 0
+
+    char   push;              // Is this push initiated?
+    char   queued;            // Is this upload queued? (and position)
+    int    status;            // Status, eg. Connected, Uploading etc.
+    int    binary;            // Binary type
+
+    // Upload information
+
+    unsigned int rangeFrom;   // #bytes into the file to start from
+    unsigned int rangeTo;     // #bytes to end at
+    unsigned int currPos;     // #bytes of the range that were sent
+
+    // Upload buffer
+
+    char   *buf;
+    int    bufSize;
+    int    bufPos;
+
+    // Icon information
+
+    int    icon;              // Icon base number
+    int    position;          // Position in list (0 = top)
+    char   selected;          // Is this one selected?
+    char   info[64];          // Extra information to be displayed
+
+    // Connection information
+
+    int    ip;                // IP address
+    int    port;              // Port number
+    char   iptext[16];        // IP text
+    int    socket;            // Socket number
+
+    // Misc
+
+    int    timeout;           // Time until we clear this connection
+   };
+
+// Filebase information (all shared files)
+
+struct file
+  {
+    // File information
+
+    int            num;             // The file's unique number in the DB
+    char           *filename;
+    char           *filename_lower; // Filename in lower case (in the array,
+                                    // from charsetFold)
+    //char           directory;
+    struct dir     *dir;
+    unsigned int   size;
+    char           sha1[33];
+
+    // For MP3s
+
+    short          bitrate;
+    short          seconds;
+  };
+
+struct dir
+  {
+    // Directory information
+    char           *location;
+  };
+
+struct filestore
+  {
+    int         entries;
+    int         arraysize;
+    struct file *array;    // Array is only filled in for filename_lower
+                           // when running in Database mode (to allow for
+                           // quicker query lookups)
+
+    int         dir_entries;
+    int         dir_arraysize;
+    struct dir  *dir;
+
+    unsigned int shared_kbytes;
+  };
+
+// Core Table
+
+struct coreTable
+  {
+    struct gnet_id   id;
+    short            type;
+    int              port;
+    int              ip;
+
+    struct coreTable *left;  // Pointer to left  tree
+    struct coreTable *right; // Pointer to right tree
+  };
+
+// New Core for storing Ping, Query and QueryHit routes
+
+struct core
+  {
+    int fullMaxSize;          // Max size of full table
+    int recentMaxSize;        // Max size of recent table
+    int recentSize;           // Current size of recent table
+
+    int recentStartTime;      // Time that the recent table started
+
+    struct coreTable *full;   // Previous table
+    struct coreTable *recent; // Current table
+  };
+
+// Storing database information
+
+struct database
+  {
+    sqlite *files;
+  };
+
+// Information on the QRP table
+
+struct qrp
+  {
+    int  bits;      // Size of the table in 2^bits
+    int  hits;      // Number of entries with a non-infinity value
+    int  threshold; // Maximum number of entries to be non-dense
+    char *table;    // Pointer to the actual table
+
+    char *zlib;     // zlibbed version of the table
+    int  zlibsize;  // Size of the zlibbed version of the table
+  };
+
+// GnutellaNet 'global' variables and a link to the connection array
+
+#define AUTO      0
+#define LEGACY    1
+#define LEAF      2
+#define ULTRAPEER 3
+
+#define FIREWALL_NEXTCHECK      360000
+#define FIREWALL_TIMEOUTTCP     6000
+#define FIREWALL_MAXREQUESTSTCP 8
+
+struct gnet_c
+  {
+    // Downloads
+
+    int    downloads;              // #downloads in progress .
+    int    dl_stopped;             // #downloads stopped      } Active d/ls
+    int    dl_queued;              // #downloads queued      /
+    int    dl_trying;              // #downloads trying      -  Queued d/ls
+
+    // Uploads
+
+    int    uploads;                // #uploads in progress
+    int    ul_stopped;             // #downloads stopped/complete
+    int    ul_queued;              // #uploads queued
+    int    ul_trying;              // #uploads trying
+
+    // GWebCaches
+    int    gwebcaches;
+    char   gweb_trying_try;        // Trying to get more tries
+
+    // Tries
+
+    int    tries;                  // Number of entries in the try array
+    struct try            *try;    // Pointer to possibilities array
+
+    int    utries;                 // Number of Ultrapeer entries
+    struct try          *utry;     // Pointer to Ultrapeer array
+
+    // Gnutellanet
+
+    int    current;                // Current #items in Gnet window
+    int    trying;                 // #items being tried for connection
+    int    connected;              // #items connected
+    int    connected_legacy;     // #legacies connected   [1]
+    int    connected_ultrapeer;  // #ultrapeers connected [1]
+    int    connected_leaf;       // #leaves  connected    [1]
+      // [1] - These are incremented when the connection is finalised,
+      //       i.e. GNUTELLA/0.6 200 OK has been finally sent
+    int    gnetarraysize;          // Size of the gnet array
+    struct gnet           *array;  // Pointer to gnet array
+
+    // Local socket info
+
+    int    socket;                 // Handle of the incoming socket
+    int    port;                   // Actual port that was opened
+
+    // Socket debugging
+
+    int    socketActive[256];      // Set for active sockets
+
+    // Searches
+
+    int    searches;               // Number of searches in progress
+    int    selectedsearch;         // Currently selected search
+    int    searchicons;            // Number of displayed search icons(list)
+
+    // Misc local status
+
+    int    mode;                   // The client mode
+    char   firewalled;             // Are we firewalled
+    char   firewalledUDP;          // Are we UDP firewalled (not used yet)
+    int    firewallRequestsTCP;    // Number of Vendor-Messages (TCP) sent
+    int    firewallRequestsUDP;    // Number of Vendor-Messages (UDP) sent
+    int    firewallChecking;       // Time we started testing for firewalled
+                                   // status (or 0 for not testing)
+    int    firewallNextCheck;      // Time we should do the next check
+
+    struct gwebcache      *gwebcache; // Pointer to hostcache array
+    #ifdef ENABLE_NEWCORE
+      struct core           core;  // Pointer to new core binary tree
+    #endif
+    #ifdef ENABLE_DATABASE
+      struct database       database; // Pointer to database table
+    #endif
+    #ifdef ENABLE_QRP
+      struct qrp            qrp;
+    #endif
+    struct monitor        monitor;
+    struct stats          stats;
+    struct config         config;
+    struct settings       settings;
+    struct search         *search;
+    struct download       *download;
+    struct upload         *upload;
+    struct filestore      filestore;
+    struct gnet_id        serventid; // This servent's identifier
+    char   null_valid[4];   // null validation entry
+  };
+
+// GUI stuff that we have to keep a record of
+
+struct filerAction
+  {
+    char searching;     // Are we actually searching for a FilerAction?
+    char *directory;    // Directory upon which to perform the operation
+    char *directory_to; // Directory to 'do stuff to', eg. copy to
+    char *selection;    // Files upon which to perform the operation
+    int  operation;     // Operation number
+    int  options;       // Option bits (eg. verbose)
+  };
+
+#ifdef ENABLE_DATABASE
+  struct fileHash
+    {
+      int           id;          // ID of the file we're hashing
+      int           file;        // The file's file handle, or 0
+      unsigned int  position;    // How far we are
+      int           bytes;       // Number of bytes to read each poll
+      unsigned char *buf;        // Buffer to use
+      SHA1_CTX      context; // Current SHA1 context
+    };
+#endif
+
+struct guistuff
+  {
+    struct filerAction filerAction;
+    #ifdef ENABLE_DATABASE
+      struct fileHash    fileHash;
+    #endif
+  };
+
+// Reference, that is passed to pretty much anything
+
+struct reference
+  {
+    BOOL quit;
+    struct menuitems menu;
+    struct windows   win;
+    struct gnet_c    gnet;
+    struct monitor   monitor;
+    struct guistuff  gui;
+  };
+
+                         //////////////////////////
+                         /// WIMP Icon Handling ///
+                         //////////////////////////
+
+// Icon data if the icon is indirected
+
+struct icon_data_indir
+  {
+    char *text;
+    char *validation;
+    int  length;
+  };
+
+// Icon data union
+
+union icon_data
+  {
+    char   text[12];
+    char   spritename[12];
+    struct icon_data_indir indir;
+  };
+
+// Icon block
+
+struct icon
+  {
+    int minx;
+    int miny;
+    int maxx;
+    int maxy;
+    int flags;
+    union icon_data data;
+  };
+
+// Wimp_CreateIcon block
+
+struct iconcreate
+  {
+    window_handle win;
+    struct icon        icon;
+  };

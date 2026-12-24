@@ -1,0 +1,40 @@
+extern void selectRow(window_handle win, int iconbase,
+                      int select, int cols);
+extern int getMaxColumns(int type);
+extern int getMaxRows(int type);
+extern window_handle getListWindow(int type);
+extern int guiPosition(int num, int type);
+extern int guiIcon(int num, int type);
+extern void listUnselectSelectedRow(int num, int type);
+extern void unselectList(int type);
+extern void guiListClick(event_pollblock *event, int type);
+extern int arrayposFromIconBase(int icon, int type);
+extern int guiListIsSelected(int type);
+extern void guiListMenu(int icon, int type);
+extern void listRepositionIcon(window_handle win, int icon, int minx,
+                               int maxx, int position);
+extern int listTitleXpos(int type, int number);
+extern void GUIlistRemoveRow(int thisarraypos, int type);
+extern void searchIconFlags(struct icon *icon, int position, char selected);
+extern int search_CreateFilenameIcon(struct result *result, int number);
+extern void search_CreateSizeIcon(struct result *result, int number);
+extern void search_CreateHostIcon(struct result *result, int number);
+extern void search_CreateInfoIcon(struct result *result,
+                                  int number);
+extern int createSearchLine(struct result *result, int number);
+extern void createSearchLineRedraw(struct result *result, int number);
+extern int getFirstSearch(void);
+extern int getAmountSearch(void);
+extern void redrawSearch(int searchnum);
+extern int transfer_CreateFilenameIcon(int selected, char *filename, char *fontname,
+                                       window_handle win, int number,
+                                       int unknown);
+extern void transfer_CreateSizeIcon(int selected, unsigned int size,
+                                    window_handle win, int number);
+extern void transfer_CreateHostIcon(int selected, char *host,
+                                    window_handle win, int number);
+extern void transfer_CreateInfoIcon(int selected, char *info,
+                                    window_handle win, int number);
+extern int recreateTransferLine(int thisarraypos, int type);
+extern int createDownloadLine(struct download *download, int number);
+extern int createUploadLine(struct upload *upload, int number);

@@ -1,0 +1,213 @@
+// The data of one Gnutella connection. See h.netstream
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "netstream.h"
+#include "wire.h"
+#include "zlib:zlib.h"
+
+#define CHUNK 4096
+
+static int makeRoom(unsigned char **buffer, int *size, int needed)
+{
+  unsigned char *bigger;
+  int           newSize = *size ? *size : CHUNK;
+
+  while (newSize < needed)
+    newSize *= 2;
+
+  if (newSize == *size)
+    return 1;
+
+  bigger = realloc(*buffer, newSize);
+
+  if (bigger == NULL)
+    return 0;
+
+  *buffer = bigger;
+  *size   = newSize;
+  return 1;
+}
+
+void streamFree(struct netStream *s)
+{
+  if (s->inflater != NULL)
+    inflateEnd(s->inflater);
+
+  if (s->deflater != NULL)
+    deflateEnd(s->deflater);
+
+  free(s->inflater);
+  free(s->deflater);
+  free(s->in);
+  free(s->out);
+  memset(s, 0, sizeof(*s));
+}
+
+int streamInflate(struct netStream *s)
+{
+  s->inflater = calloc(1, sizeof(z_stream));
+
+  if (s->inflater != NULL && inflateInit(s->inflater) != Z_OK)
+  {
+    free(s->inflater);
+    s->inflater = NULL;
+  }
+
+  return s->inflater != NULL;
+}
+
+int streamDeflate(struct netStream *s)
+{
+  s->deflater = calloc(1, sizeof(z_stream));
+
+  if (s->deflater != NULL &&
+      deflateInit(s->deflater, Z_DEFAULT_COMPRESSION) != Z_OK)
+  {
+    free(s->deflater);
+    s->deflater = NULL;
+  }
+
+  return s->deflater != NULL;
+}
+
+void streamFeed(struct netStream *s, const void *data, int length)
+{
+  s->fed       = data;
+  s->fedLength = length;
+}
+
+static int moreInput(struct netStream *s, int needed)
+{
+  // Adds to s->in, though never beyond 'needed' bytes: a tiny amount of
+  // compressed data can hold any number of messages. Returns the number of
+  // bytes added, or -1
+
+  int space, got, result;
+
+  if (!makeRoom(&s->in, &s->inSize, needed))
+    return -1;
+
+  space = needed - s->inLength;
+
+  if (s->inflater == NULL)
+  {
+    got = s->fedLength < space ? s->fedLength : space;
+
+    if (got > 0)
+      memcpy(s->in + s->inLength, s->fed, got);
+
+    s->fed       += got;
+    s->fedLength -= got;
+  }
+  else
+  {
+    s->inflater->next_in   = (Bytef *)s->fed;
+    s->inflater->avail_in  = s->fedLength;
+    s->inflater->next_out  = s->in + s->inLength;
+    s->inflater->avail_out = space;
+
+    result = inflate(s->inflater, Z_SYNC_FLUSH);
+
+    // Z_BUF_ERROR only says that there was nothing to do
+
+    if (result != Z_OK && result != Z_BUF_ERROR && result != Z_STREAM_END)
+      return -1;
+
+    s->fed      += s->fedLength - s->inflater->avail_in;
+    s->fedLength = s->inflater->avail_in;
+    got          = space - s->inflater->avail_out;
+
+    if (result == Z_STREAM_END && got == 0)
+      s->fedLength = 0;
+  }
+
+  s->inLength += got;
+  return got;
+}
+
+int streamNext(struct netStream *s, const unsigned char **message)
+{
+  struct wireReader r;
+  struct wireHeader header;
+  int               needed, got;
+
+  // Finished with the previous message
+
+  if (s->inUsed > 0)
+  {
+    s->inLength = 0;
+    s->inUsed   = 0;
+  }
+
+  for (;;)
+  {
+    needed = WIRE_HEADER;
+
+    if (s->inLength >= WIRE_HEADER)
+    {
+      wireReaderInit(&r, s->in, s->inLength);
+
+      if (!wireReadHeader(&r, &header))
+        return -1;
+
+      needed += header.length;
+
+      if (s->inLength == needed)
+      {
+        s->inUsed = needed;
+        *message  = s->in;
+        return needed;
+      }
+    }
+
+    got = moreInput(s, needed);
+
+    if (got <= 0)
+      return got;
+  }
+}
+
+int streamQueue(struct netStream *s, const void *data, int length)
+{
+  if (s->outLength + length > STREAM_MAX_QUEUE)
+    return 0;
+
+  if (s->deflater == NULL)
+  {
+    if (!makeRoom(&s->out, &s->outSize, s->outLength + length))
+      return 0;
+
+    memcpy(s->out + s->outLength, data, length);
+    s->outLength += length;
+    return 1;
+  }
+
+  s->deflater->next_in  = (Bytef *)data;
+  s->deflater->avail_in = length;
+
+  // The other end must be able to read this message now, hence the flush
+
+  do
+  {
+    if (!makeRoom(&s->out, &s->outSize, s->outLength + CHUNK))
+      return 0;
+
+    s->deflater->next_out  = s->out + s->outLength;
+    s->deflater->avail_out = s->outSize - s->outLength;
+
+    if (deflate(s->deflater, Z_SYNC_FLUSH) == Z_STREAM_ERROR)
+      return 0;
+
+    s->outLength = s->outSize - s->deflater->avail_out;
+  } while (s->deflater->avail_out == 0);
+
+  return 1;
+}
+
+void streamSent(struct netStream *s, int length)
+{
+  s->outLength -= length;
+  memmove(s->out, s->out + length, s->outLength);
+}

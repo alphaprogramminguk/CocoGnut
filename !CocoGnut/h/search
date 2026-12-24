@@ -1,0 +1,12 @@
+extern void showSearch(int num);
+extern void removeSearchIcons(void);
+extern void searchView(void);
+extern void newSearch(char searchtext[]);
+extern void queryHitReturned(const struct gnet_id *id, struct wireHits *hits);
+extern void clearIndividualResult(struct result *result);
+extern void searchStopCurrent(void);
+extern int vectorExtend(void *ptr, int structsize, int *entries, int *ref);
+extern void searchClearCurrent(void);
+extern void searchDownloadFiles(void);
+extern void deleteSearchIcons(void);
+extern void searchScrolledWindow(event_pollblock *event);

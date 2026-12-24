@@ -1,0 +1,16 @@
+/* A UTF-8 font for file names that our alphabet cannot show */
+
+#ifndef COCOGNUT_NAMEFONT_H
+#define COCOGNUT_NAMEFONT_H
+
+extern void setupNameFont(void);
+extern void loseNameFont(void);
+
+/* The font handle, or 0 if there is none */
+extern int nameFont(void);
+
+/* Returns a malloc'd string to paint with the font, or NULL if the desktop
+   font can show all of the name */
+extern char *nameForFont(const char *utf8);
+
+#endif

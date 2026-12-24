@@ -1,0 +1,379 @@
+// Gnutellanet Hostcache handling
+
+#include "cocognut.h"
+#include "gnet_hostcache.h"
+
+#include "gnet_main.h"
+#include "gnet_con_init.h"
+#include "gui_main.h"
+#include "connection_lib.h"
+
+void getTriesData(struct try **try, int **tries, int mode)
+{
+  if (mode == LEGACY)
+  {
+    *try   = ref->gnet.try;
+    *tries = &ref->gnet.tries;
+  }
+  else
+  {
+    *try   = ref->gnet.utry;
+    *tries = &ref->gnet.utries;
+  }
+}
+
+static void appendTry(int ip, int port, int mode)
+{
+  int        *tries;
+  struct try *try;
+
+  getTriesData(&try, &tries, mode);
+
+  // If there is no more room, forget the oldest ones
+
+  if (*tries == MAX_TRIES)
+  {
+    *tries -= TRIES_BUFFER;
+    memmove(try, try + TRIES_BUFFER, *tries * sizeof(struct try));
+  }
+
+  getHostname(ip, try[*tries].iptext);
+  try[*tries].ip    = ip;
+  try[*tries].port  = port;
+  try[*tries].tried = 0;
+
+  (*tries)++;
+}
+
+static void loadHostCache(char *filename, int mode)
+{
+  // Load in the previously saved list of potential hosts, one IP:port on
+  // each line. Older versions put another character before it
+
+  int  ip, port, start;
+  char line[64];
+  FILE *file;
+
+  file = fopen(filename, "r");
+
+  // There isn't one until we have been on the network
+
+  if (file == NULL)
+    return;
+
+  while (fgets(line, sizeof(line), file) != NULL)
+  {
+    start = (line[0] >= '0' && line[0] <= '9') ? 0 : 1;
+    port  = 0;
+
+    if (wireParseAddress(line + start, &ip, &port) && port != 0)
+      appendTry(ip, port, mode);
+  }
+
+  fclose(file);
+}
+
+void loadHostCaches(void)
+{
+  loadHostCache("<CocoGnut$Dir>.Resources.HostCache",  LEGACY);
+  loadHostCache("<CocoGnut$Dir>.Resources.UltraCache", ULTRAPEER);
+
+  updateHostcacheStatusText(ULTRAPEER);
+}
+
+static struct try *findTry(int mode)
+{
+  // Finds the most recently added host which we have not tried lately
+
+  int        i, *tries, time;
+  struct try *try;
+
+  getTriesData(&try, &tries, mode);
+  time = Time_Monotonic();
+
+  for (i = *tries - 1; i >= 0; i--)
+  {
+    if (try[i].tried == 0 || time - try[i].tried > DELAY_RETRYHOST)
+      return &try[i];
+  }
+
+  return NULL;
+}
+
+int triesAvailable(void)
+{
+  return findTry(ULTRAPEER) != NULL || findTry(LEGACY) != NULL;
+}
+
+int getTry(struct try *out)
+{
+  // Gets the details of the next host to attempt to connect to. Returns
+  // FALSE if there is none
+
+  struct try *try;
+
+  try = findTry(ULTRAPEER);
+
+  if (try == NULL)
+    try = findTry(LEGACY);
+
+  if (try == NULL)
+    return FALSE;
+
+  try->tried = Time_Monotonic();
+  *out       = *try;
+
+  return TRUE;
+}
+
+int addTry(int ip, int port, int mode)
+{
+  // Adds a host that somebody told us about. Returns FALSE if we already
+  // have it, or it cannot be right
+
+  int        i, *tries;
+  struct try *try;
+
+  if (!wirePublicAddress(ip, port) || port < LOWEST_PORT ||
+      acceptableIP(ip, port) == -1)
+    return FALSE;
+
+  getTriesData(&try, &tries, mode);
+
+  for (i = 0; i < *tries; i++)
+  {
+    if (try[i].ip == ip && try[i].port == port)
+      return FALSE;
+  }
+
+  appendTry(ip, port, mode);
+  return TRUE;
+}
+
+void updateHostcacheStatusText(int mode)
+{
+  int  *tries;
+  char icontext[32];
+  struct try *try;
+
+  getTriesData(&try, &tries, mode);
+
+  if (mode == LEGACY)
+    sprintf(icontext, "Number of hosts cached: %d", *tries);
+  else
+    sprintf(icontext, "Number of Ultrapeers cached: %d", *tries);
+
+  Icon_SetText(ref->win.main, ICON_STATUS, icontext);
+}
+
+void removeTry(int ip, int port)
+{
+  // Removes a try from the array
+
+  int  i, num = -1, foundas = -1, *tries;
+  struct try *try;
+
+  // Find the try number in the legacy connections
+
+  for (i = ref->gnet.tries - 1; i >= 0; i--)
+  {
+    if ((ip  == ref->gnet.try[i].ip) &&
+        port == ref->gnet.try[i].port)
+    {
+      num     = i;
+      foundas = LEGACY;
+      break;
+    }
+  }
+
+  #ifdef ENABLE_QRP
+    if (num == -1)
+    {
+      for (i = ref->gnet.utries - 1; i >= 0; i--)
+      {
+        if ((ip  == ref->gnet.utry[i].ip) &&
+            port == ref->gnet.utry[i].port)
+        {
+          num     = i;
+          foundas = ULTRAPEER;
+          break;
+        }
+      }
+    }
+  #endif
+
+  if (num == -1)
+  {
+    // errorReport(0, "Internal Error: Try not found in removeTry()");
+    return;
+  }
+
+  // Remove this try
+
+  getTriesData(&try, &tries, foundas);
+
+  debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION, "Address %d:%d removed from " \
+        "HostCache\n", ip, port);
+
+  for (i = num; i < *tries - 1; i++)
+  {
+    try[i] = try[i+1];
+  }
+
+  *tries = *tries - 1;
+
+  updateHostcacheStatusText(foundas);
+}
+
+int hostCacheData(const char data[], int mode)
+{
+  // Inserts a list of IP:port,IP:port,... into the try struct. Returns the
+  // number of new entries found
+
+  int ip, port, found = 0;
+
+  while (*data != 0)
+  {
+    data += strspn(data, " ,\t");
+    port  = 6346;
+
+    if (wireParseAddress(data, &ip, &port) && addTry(ip, port, mode))
+      found++;
+
+    data += strcspn(data, ",");
+  }
+
+  updateHostcacheStatusText(mode);
+
+  return found;
+}
+
+void saveTry(char *filename, int tries, struct try *try)
+{
+  // Saves a specific 'try' array
+
+  int  i;
+  FILE *file;
+
+  if (tries == 0)
+  {
+    debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION,
+          "Not saving tries because there are none\n");
+    return;
+  }
+
+  file = fopen(filename, "w");
+
+  if (file == NULL)
+  {
+    errorReport(0, "Unable to save HostCache file");
+    return;
+  }
+
+  for (i = 0; i < tries; i++)
+  {
+    // Save the actual IP:port information
+
+    fprintf(file, "%s:%d\n", try[i].iptext, try[i].port);
+  }
+
+  if (fclose(file) == EOF)
+    errorReport(0, "Unable to close HostCache file");
+}
+
+void saveTries(void)
+{
+  // Saves all try arrays
+
+  saveTry("<CocoGnut$Dir>.Resources.HostCache",  ref->gnet.tries,
+          ref->gnet.try);
+
+  #ifdef ENABLE_QRP
+    saveTry("<CocoGnut$Dir>.Resources.UltraCache", ref->gnet.utries,
+            ref->gnet.utry);
+  #endif
+}
+
+void gnetMinValue(int value)
+{
+  char tempstring[4];
+
+  if (value < 0)
+    value = 0;
+  if (value > 64)
+    value = 64;
+
+  if (value > ref->gnet.settings.gnet_max)
+    gnetMaxValue(value);
+
+  ref->gnet.settings.gnet_min = value;
+
+  sprintf(tempstring, "%d", value);
+  Icon_SetText(ref->win.main, ICON_GNET_MIN_WRITE, tempstring);
+
+  checkMinimumConnections();
+
+  // Update the status icon if necessary (if it's 0 or 1)
+
+  if (value < 2)
+    updateStatusIconConnection(1);
+}
+
+void gnetMaxValue(int value)
+{
+  char tempstring[4];
+
+  if (value < 0)
+    value = 0;
+  if (value > 64)
+    value = 64;
+
+  if (value < ref->gnet.settings.gnet_min)
+    gnetMinValue(value);
+
+  ref->gnet.settings.gnet_max = value;
+
+  sprintf(tempstring, "%d", value);
+  Icon_SetText(ref->win.main, ICON_GNET_MAX_WRITE, tempstring);
+
+  // Update the status icon if necessary (if it's 0 or 1)
+
+  if (value < 2)
+    updateStatusIconConnection(1);
+}
+
+void gnetUltraValue(int value)
+{
+  char tempstring[4];
+
+  if (value <= 0)
+  {
+    value = 0;
+    Icon_Shade  (ref->win.main, ICON_GNET_ULTRA_DOWN);
+    Icon_Unshade(ref->win.main, ICON_GNET_ULTRA_UP);
+  }
+  else if (value >= MAX_ULTRAPEERS)
+  {
+    value = MAX_ULTRAPEERS;
+    Icon_Shade  (ref->win.main, ICON_GNET_ULTRA_UP);
+    Icon_Unshade(ref->win.main, ICON_GNET_ULTRA_DOWN);
+  }
+  else
+  {
+    Icon_Unshade(ref->win.main, ICON_GNET_ULTRA_UP);
+    Icon_Unshade(ref->win.main, ICON_GNET_ULTRA_DOWN);
+  }
+
+  ref->gnet.settings.ultrapeers_aim = value;
+
+  sprintf(tempstring, "%d", value);
+  Icon_SetText(ref->win.main, ICON_GNET_ULTRA_WRITE, tempstring);
+
+  if (ref->gnet.settings.setup)
+    checkMinimumConnections();
+
+  // Update the status icon if necessary (if it's 0 or 1)
+
+  if (value < 2)
+    updateStatusIconConnection(1);
+}

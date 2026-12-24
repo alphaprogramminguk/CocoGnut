@@ -1,0 +1,184 @@
+// CocoGnut Debugging
+
+#include "cocognut.h"
+#include "debug.h"
+
+void debugStart()
+{
+  // Open the debugging file if debugging > 0
+
+  FILE *debugHandle;
+
+  if (debugGetStatus() > 0)
+  {
+    debugHandle = fopen("<CocoGnut$Dir>.Debug.DebugLog", "w");
+
+    if (debugHandle == NULL)
+      errorReport(0, "Debugging could not be started");
+  }
+  else
+    debugHandle = NULL;
+
+  ref->gnet.settings.debugHandle = debugHandle;
+}
+
+void debugStop()
+{
+  FILE *debugHandle;
+
+  debugHandle = ref->gnet.settings.debugHandle;
+
+  if (debugHandle != NULL)
+    fclose(debugHandle);
+}
+
+void debug(int type, int level, const char *report, ...)
+{
+  va_list va;
+  char    output[1024];
+  FILE    *debugHandle;
+
+  debugHandle = ref->gnet.settings.debugHandle;
+
+  // Output this debugging statement if:
+  //
+  //   a) The debugging file has been opened
+  //   b) The level of debugging we want is OK
+  //   c) We have chosen to output debugging lines of this type
+
+  if (debugHandle != NULL &&
+      level       <= ref->gnet.settings.debugLevel &&
+      (type & ref->gnet.settings.debugFlags) != 0)
+  {
+    va_start(va, report);
+    vsnprintf(output, sizeof(output), report, va);
+    va_end(va);
+
+    fwrite(output, strlen(output), 1, debugHandle);
+    // fflush(debugHandle);
+
+    if (level <= ref->gnet.settings.debugReport)
+      errorReport(0, "Debug: %s", output);
+  }
+}
+
+void debugRaw(int type, int level, char *data, int length)
+{
+  FILE *debugHandle;
+
+  debugHandle = ref->gnet.settings.debugHandle;
+
+  if (debugHandle != NULL &&
+      level       <= ref->gnet.settings.debugLevel &&
+      (type & ref->gnet.settings.debugFlags) != 0)
+  {
+    fwrite(data, length, 1, debugHandle);
+    fprintf(debugHandle, "\n");
+    // fflush(debugHandle);
+  }
+}
+
+void debugRawNoNewLine(int type, int level, char *data, int length)
+{
+  FILE *debugHandle;
+
+  debugHandle = ref->gnet.settings.debugHandle;
+
+  if (debugHandle != NULL &&
+      level       <= ref->gnet.settings.debugLevel &&
+      (type & ref->gnet.settings.debugFlags) != 0)
+  {
+    fwrite(data, length, 1, debugHandle);
+    // fflush(debugHandle);
+  }
+}
+
+char debugGetStatus(void)
+{
+  int  returnval;
+  char debugText[8];
+
+  // Debug level
+
+  memset(debugText, 0, 8);
+
+  returnval = OS_ReadVarVal("CocoGnut$DebugLevel", debugText, 8);
+
+  if (!returnval)
+    ref->gnet.settings.debugLevel = 0;
+  else
+    ref->gnet.settings.debugLevel = (char)(atoi(debugText));
+
+  // Debug flags
+
+  memset(debugText, 0, 8);
+
+  returnval = OS_ReadVarVal("CocoGnut$DebugFlags", debugText, 8);
+
+  if (!returnval)
+    ref->gnet.settings.debugFlags = 0;
+  else
+    ref->gnet.settings.debugFlags = atoi(debugText);
+
+  // Debug flags
+
+  memset(debugText, 0, 8);
+
+  returnval = OS_ReadVarVal("CocoGnut$DebugReport", debugText, 8);
+
+  if (!returnval)
+    ref->gnet.settings.debugReport = 0;
+  else
+    ref->gnet.settings.debugReport = atoi(debugText);
+
+  return ref->gnet.settings.debugLevel;
+}
+
+void errorReport(int errornum, const char *report, ...)
+{
+  va_list va;
+  os_error    error;
+  error_flags eflags;
+
+  va_start(va, report);
+  vsnprintf(error.errmess, sizeof(error.errmess), report, va);
+  va_end(va);
+  error.errnum = errornum;
+
+  eflags.value = 1;
+  (void) Wimp_ReportError(&error, eflags.value, event_taskname);
+}
+
+void errorReportFatal(int errornum, const char *report, ...)
+{
+  va_list va;
+  char errmess[256];
+
+  va_start(va, report);
+  vsnprintf(errmess, 128, report, va);
+  va_end(va);
+
+  errorReport(errornum,
+     "%s has suffered a fatal internal error (%s) and must quit immediately",
+     event_taskname, errmess);
+  exit(1);
+}
+
+// Splash Screen
+
+void splashText(const char *text, ...)
+{
+  #ifdef ENABLE_QRP
+    // Changes the splash screen information icon
+
+    char output[256];
+    va_list va;
+
+    va_start(va, text);
+    vsnprintf(output, sizeof(output), text, va);
+    va_end(va);
+
+    Icon_SetText(ref->win.splash, 1, output);
+    Event_Poll();
+  #endif
+}

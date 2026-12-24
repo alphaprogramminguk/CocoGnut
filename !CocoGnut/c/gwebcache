@@ -1,0 +1,173 @@
+// CocoGnut GWebCache support functions
+//
+// These are web pages which list hosts to connect to. We only use them if
+// we have run out of hosts and the UDP host caches (see c.uhc) are of no
+// help: there are few left, and most ban whoever asks more than once an hour
+
+#include "cocognut.h"
+#include "gwebcache.h"
+
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gnet_con_init.h"
+#include "gnet_hostcache.h"
+#include "gui_main.h"
+#include "timeout.h"
+
+void loadGWebCaches(void)
+{
+  int  length;
+  char line[256];
+  FILE *file;
+
+  file = fopen("<CocoGnut$Dir>.Resources.GWebCaches", "r");
+
+  if (file == NULL)
+    errorReportFatal(0, "Could not open GWebCaches file");
+
+  ref->gnet.gwebcache = calloc(MAX_GWEBCACHES, sizeof(struct gwebcache));
+
+  if (ref->gnet.gwebcache == NULL)
+    errorReportFatal(0, "Out of memory for GWebCaches");
+
+  while (ref->gnet.gwebcaches < MAX_GWEBCACHES &&
+         fgets(line, sizeof(line), file) != NULL)
+  {
+    length       = strcspn(line, "\r\n");
+    line[length] = 0;
+
+    // Anything else is a comment
+
+    if (strncmp(line, "http://", 7) == 0)
+      strcpy(ref->gnet.gwebcache[ref->gnet.gwebcaches++].address, line);
+  }
+
+  fclose(file);
+}
+
+int gwebAsk(void)
+{
+  // Asks one of the GWebCaches for some hosts. Returns FALSE if we cannot,
+  // normally because all have been asked
+
+  int              i, first, time;
+  struct gwebcache *cache;
+
+  if (ref->gnet.gweb_trying_try)
+    return TRUE;
+
+  if (ref->gnet.gwebcaches == 0)
+    return FALSE;
+
+  time  = Time_Monotonic();
+  first = randomInt(ref->gnet.gwebcaches);
+
+  for (i = 0; i < ref->gnet.gwebcaches; i++)
+  {
+    cache = &ref->gnet.gwebcache[(first + i) % ref->gnet.gwebcaches];
+
+    if (cache->asked == 0 || time - cache->asked > DELAY_RETRYCACHE)
+    {
+      cache->asked = time;
+      return gwebHTTPConnect(cache->address);
+    }
+  }
+
+  return FALSE;
+}
+
+int gwebHTTPConnect(const char *address)
+{
+  // Starts a request to http://<host>[:<port>][/<path>]
+
+  int         connection, port = 80, length;
+  char        hostname[128], *url;
+  const char  *path;
+  struct gnet *slot;
+
+  static const char query[] = "?get=1&hostfile=1&net=gnutella" \
+                              "&client=COCO&version=" VERSION;
+
+  debug(DEBUG_GWEBCACHE, DEBUG_AUTOACTION,
+         "GwebCache: Attempting to access %s...\n", address);
+
+  address += 7;
+  length   = strcspn(address, ":/");
+  path     = address + strcspn(address, "/");
+
+  if (length == 0 || length >= sizeof(hostname))
+    return FALSE;
+
+  memcpy(hostname, address, length);
+  hostname[length] = 0;
+
+  if (address[length] == ':')
+    port = atoi(address + length + 1);
+
+  if (*path == 0)
+    path = "/";
+
+  url = malloc(strlen(path) + sizeof(query));
+
+  if (url == NULL)
+    return FALSE;
+
+  strcpy(url, path);
+  strcat(url, query);
+
+  // Initialise connection variables
+
+  connection = newConnection(&ref->gnet, TRUE);
+
+  if (connection == -1)
+  {
+    free(url);
+    return FALSE;
+  }
+
+  slot = &ref->gnet.array[connection];
+
+  strcpy(slot->iptext,     hostname);
+  strcpy(slot->vendor,     "GWebCache");
+  strcpy(slot->statustext, "Resolving...");
+
+  slot->type = GNET_GWEBCACHE;
+  slot->ip   = 0;
+  slot->port = port;
+  slot->url  = url;
+  timeoutReset(ICON_GNUTELLANET, connection);
+
+  gnetDisplay(connection);
+
+  slot->status = STATUS_RESOLVING;
+  slot->socket = socketConnectToHost(hostname, port);
+
+  ref->gnet.gweb_trying_try = TRUE;
+
+  // Update size of Gnet window
+
+  if (ref->win.viewing == ICON_GNUTELLANET)
+    checkWindowHeight(ref->win.gnet, 40 * (ref->gnet.current + 1));
+
+  return TRUE;
+}
+
+void gwebNewData(int num, const char *line)
+{
+  // A line is <IP>:<port>, or H|<IP>:<port>|<age> from newer GWebCaches.
+  // They may say other things as well
+
+  int ip, port = 0;
+
+  if (++ref->gnet.array[num].received > 1000)
+  {
+    closeConnection(num, "GWebCache error");
+    return;
+  }
+
+  if (strncasecmp(line, "H|", 2) == 0)
+    line += 2;
+
+  if (wireParseAddress(line, &ip, &port) && addTry(ip, port, ULTRAPEER))
+    updateHostcacheStatusText(ULTRAPEER);
+}

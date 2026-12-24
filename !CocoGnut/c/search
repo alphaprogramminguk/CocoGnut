@@ -1,0 +1,591 @@
+// CocoGnut searching functios
+
+#include "cocognut.h"
+#include "search.h"
+
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gui_main.h"
+#include "gnet_route.h"
+#include "gui_list.h"
+#include "namefont.h"
+#include "download.h"
+#include "queryqueue.h"
+#include "stats.h"
+
+// This
+int vectorExtend(void *ptr, int structsize, int *size, int *ref);
+void deleteSearchIcons(void);
+
+void showSearch(int num)
+{
+  int i;
+
+  window_openblock openblock;
+  window_info      windowinfo;
+  menu_ptr menu;
+
+  menu = ref->menu.search;
+
+  // Make this one the only ticked menu item
+
+  for (i = 0; i < ref->gnet.searches; i++)
+  {
+    if (i == num)
+      Menu_SetFlags(menu, i, TRUE,  FALSE);
+    else
+      Menu_SetFlags(menu, i, FALSE, FALSE);
+  }
+
+  ref->gnet.selectedsearch = num;
+  redrawSearch(num);
+
+  // Set the window offset to the correct, saved, y position
+
+  Window_GetInfo(ref->win.search, &windowinfo);
+
+  openblock.window     = ref->win.search;
+  openblock.screenrect = windowinfo.block.screenrect;
+  openblock.scroll.x   = windowinfo.block.scroll.x;
+  openblock.scroll.y   = ref->gnet.search[num].windowpos;
+  openblock.behind     = windowinfo.block.behind;
+
+  Wimp_OpenWindow(&openblock);
+}
+
+void removeSearchIcons(void)
+{
+  // Delete all presently displayed icons in the search window
+
+  int i, j;
+  struct search *search;
+
+  search = &ref->gnet.search[ref->gnet.selectedsearch];
+
+  for (i = 0; i < search->results; i++)
+  {
+    for (j = 0; j < ICONLIST_SEARCH; j++)
+    {
+      Wimp_DeleteIcon(ref->win.search, (ICONLIST_SEARCH * i) + j);
+    }
+  }
+
+  // Redraw the window
+
+  Window_ForceWholeRedraw(ref->win.search);
+}
+
+void searchView(void)
+{
+  Icon_SetCaret(ref->win.main, ICON_SEARCH_NEWWRITE);
+
+  showSearch(ref->gnet.selectedsearch);
+}
+
+void newSearch(char searchtext[])
+{
+  int           searches, i;
+  char          tempstring[32], redisplayMenu;
+  struct search *search;
+
+  // Insert data into relevant search array
+
+  searches = ref->gnet.searches;
+  search   = &ref->gnet.search[searches];
+
+  if (searches == SEARCH_ENTRIES)
+  {
+    // Normally, we would extend the array here, but this isn't implemented
+
+    errorReport(0, "Sorry, but you can only perform %d searches " \
+                 "simultaneously", SEARCH_ENTRIES);
+    return;
+  }
+
+  if (strlen(searchtext) == 0)
+  {
+    errorReport(0, "You must enter a search string in order to " \
+                 "perform a search");
+    return;
+  }
+
+  search->searchtext = malloc(strlen(searchtext) + 1);
+
+  if (search->searchtext == NULL)
+  {
+    errorReport(0, "Could not start new search - out of memory");
+    return;
+  }
+
+  strcpy(search->searchtext, searchtext);
+
+  search->array = calloc(SEARCH_DEFAULT, sizeof(struct result));
+
+  if (search->array == NULL)
+  {
+    free(search->searchtext);
+
+    errorReport(0, "Could not start new search - out of memory (2)");
+    return;
+  }
+
+  search->results   = 0;
+  search->arraysize = SEARCH_DEFAULT;
+  search->windowpos = 0;
+
+  // Check whether we will need to redisplay this menu (if it's presently
+  // open
+
+  if (ref->menu.current == ref->menu.search)
+    redisplayMenu = TRUE;
+  else
+    redisplayMenu = FALSE;
+
+  // Add the option to the menu. Because pipes and commands (|,) are
+  // invalid characters in these menu items, we replaces these with
+  // the underscore character
+
+  for (i = 0; i < strlen(searchtext); i++)
+  {
+    if (searchtext[i] == ',' || searchtext[i] == '|')
+      searchtext[i] = '_';
+  }
+
+  if (strlen(searchtext) <= 29)
+    sprintf(tempstring, "!%s", searchtext);
+  else
+  {
+    tempstring[0]  = '!';
+    strncpy(tempstring + 1, searchtext, 28);
+    tempstring[29] = 'Œ';
+    tempstring[30] = 0;
+  }
+
+  ref->menu.search = Menu_Extend(ref->menu.search, tempstring);
+
+  // If there were previously no search items, we must remove the '(None)'
+  // entry
+
+  if (searches == 0)
+    Menu_RemoveItem(ref->menu.search, 0);
+
+  // Increment the number of searches
+
+  ref->gnet.searches = searches + 1;
+
+  // Get a GUID for this query
+
+  search->messageid = header();
+
+  // Add the query to each connection's query queue
+
+  queryQueueAdd(searches);
+
+  // Clear the text in the 'New Search' box and remove icons
+
+  Icon_SetText(ref->win.main, ICON_SEARCH_NEWWRITE, "");
+
+  if (ref->win.viewing == ICON_SEARCH)
+    removeSearchIcons();
+
+  // Set this as the selected search
+
+  ref->gnet.selectedsearch = searches;
+
+  if (ref->win.viewing == ICON_SEARCH)
+    showSearch(searches);
+
+  // Close the menu if it's open (it's far to difficult to redisplay it)!
+
+  if (redisplayMenu)
+  {
+    // errorReport(0, "Display");
+
+    // ref->menu.current = ref->menu.search;
+
+    // Menu_Show(ref->menu.search, menu_currentpos.x,
+    //               menu_currentpos.y);
+    Menu_Show((void *)-1, 0, 0);
+  }
+}
+
+static int alreadyFound(struct search *search, const struct wireHits *hits,
+                        const struct wireHit *hit)
+{
+  // Whether the same file from the same host is in the results
+
+  int           i;
+  struct result *result = search->array;
+
+  for (i = 0; i < search->results; i++, result++)
+  {
+    if (result->index == (int)hit->index && result->ip == hits->ip &&
+        result->port == hits->port && result->size == hit->size &&
+        strcmp(result->filename, hit->name) == 0)
+      return TRUE;
+  }
+
+  return FALSE;
+}
+
+static int usableName(const char *name)
+{
+  // No RISC OS filing system would take much longer names. Those with
+  // control characters are up to no good
+
+  int i;
+
+  for (i = 0; name[i] != 0; i++)
+  {
+    if ((unsigned char)name[i] < 32 || name[i] == 127)
+      return FALSE;
+  }
+
+  return i > 0 && i <= 240;
+}
+
+static void processQueryHit(int searchnum, const struct wireHits *hits,
+                            const struct wireHit *hit)
+{
+  struct search *search;
+  struct result *result;
+
+  search = &ref->gnet.search[searchnum];
+
+  if (search->results >= MAX_RESULTS || !usableName(hit->name) ||
+      alreadyFound(search, hits, hit))
+    return;
+
+  if (search->results >= search->arraysize)
+  {
+    if (!vectorExtend(search->array, sizeof(search->array[0]),
+                      &search->arraysize, (int *)&search->array))
+    {
+      debug(DEBUG_GNET, DEBUG_FAIL, "Out of memory for search results\n");
+      return;
+    }
+
+    // We must redraw the search so it's displayed properly when selected
+
+    if (ref->win.viewing         == ICON_SEARCH &&
+        ref->gnet.selectedsearch == searchnum)
+    {
+      deleteSearchIcons();
+      redrawSearch(ref->gnet.selectedsearch);
+    }
+  }
+
+  result = &search->array[search->results];
+  memset(result, 0, sizeof(*result));
+
+  result->filename  = strdup(hit->name);
+  result->localname = charsetToLocal(hit->name, NULL);
+  result->fontname  = nameForFont(hit->name);
+
+  if (result->filename == NULL || result->localname == NULL)
+  {
+    clearIndividualResult(result);
+    return;
+  }
+
+  getHostname(hits->ip, result->iptext);
+
+  result->index     = hit->index;
+  result->size      = hit->size;
+  result->ip        = hits->ip;
+  result->port      = hits->port;
+  result->speed     = hits->speed;
+  result->serventid = hits->servent;
+  strcpy(result->sha1,   hit->sha1);
+  strcpy(result->vendor, hits->vendor);
+
+  // We cannot connect to a host with a local address, but it may be able to
+  // connect to us
+
+  result->flagPush = hits->push == 1 ||
+                     !wirePublicAddress(hits->ip, hits->port);
+  result->flagBusy = hits->busy == 1;
+
+  // Information to display in the Info column: "PB", or "-" for neither
+
+  if (result->flagPush)
+    strcat(result->info, "P");
+
+  if (result->flagBusy)
+    strcat(result->info, "B");
+
+  if (result->info[0] == 0)
+    strcpy(result->info, "-");
+
+  search->results++;
+
+  // Create the icons if necessary (i.e. we're viewing the start of
+  // the window). Redraws aren't needed later as we can't be viewing
+  // later because it's drawn off screen.
+
+  if (ref->win.viewing         == ICON_SEARCH &&
+      ref->gnet.selectedsearch == searchnum   &&
+      search->results          <= 16          &&
+      search->windowpos        == 0)
+  {
+    createSearchLineRedraw(result, search->results - 1);
+    ref->gnet.searchicons++;
+  }
+}
+
+void queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
+{
+  // Called when a query hit has been received
+
+  int            i, searchnum;
+  struct wireHit hit;
+
+  // Find out what search this actually is
+
+  for (searchnum = 0; searchnum < ref->gnet.searches; searchnum++)
+  {
+    if (memcmp(id, &ref->gnet.search[searchnum].messageid,
+               sizeof(*id)) == 0)
+      break;
+  }
+
+  if (searchnum == ref->gnet.searches)
+  {
+    debug(DEBUG_GNET, DEBUG_AUTOACTION,
+          "QueryHit: Could not find originating search. Discarding.\n");
+
+    // Update failed statistics
+    statsIncrement(OUT, DESCRIPTOR_QUERYHIT + 0x100);
+
+    return;
+  }
+
+  for (i = 0; i < hits->count && wireReadHit(&hits->results, &hit); i++)
+    processQueryHit(searchnum, hits, &hit);
+
+  debug(DEBUG_GNET, DEBUG_AUTOACTION, "QueryHit: Search %d now has %d " \
+        "results\n", searchnum, ref->gnet.search[searchnum].results);
+
+  if (ref->win.viewing == ICON_SEARCH &&
+      ref->gnet.selectedsearch == searchnum)
+    checkWindowHeight(ref->win.search,
+                      ref->gnet.search[searchnum].results * 40);
+}
+
+void clearIndividualResult(struct result *result)
+{
+  free(result->filename);
+  free(result->localname);
+  free(result->fontname);
+}
+
+void searchStopCurrent(void)
+{
+  // Stops the presently shown search and frees up all memory
+
+  int    searchnum, i, searches;
+  struct search *search;
+  struct result *result;
+
+  searchnum = ref->gnet.selectedsearch;
+  search    = &ref->gnet.search[searchnum];
+  searches  = ref->gnet.searches;
+
+  if (searches < 1)
+  {
+    errorReport(0, "There are no searches active, so you cannot stop" \
+                    " one");
+    return;
+  }
+
+  debug(DEBUG_GNET, DEBUG_ACTION,
+        "Attempting to stop search %d\n", searchnum);
+
+  // Remove the search icons
+
+  removeSearchIcons();
+
+  // 1. Free up memory used by every item in the search
+
+  result = search->array;
+
+  for (i = 0; i < search->results; i++)
+    clearIndividualResult(&result[i]);
+
+  // 2. Free up the search text
+
+  free(search->searchtext);
+
+  // 3. Free up the whole array - all memory is now freed
+
+  free(result);
+
+  // Reorder the searches if this wasn't the last one
+
+  for (i = searchnum; i < searches - 1; i++)
+  {
+    ref->gnet.search[i] = ref->gnet.search[i+1];
+  }
+
+  // Update all Query Queuest
+
+  queryQueueSearchRemoved(searchnum);
+
+  // Change the currently selected search number
+
+  if (searchnum != 0)
+    ref->gnet.selectedsearch = searchnum - 1;
+
+  // Decrement the number of searches by one
+
+  searches           = searches - 1;
+  ref->gnet.searches = searches;
+
+  // Delete item from menu and redraw the search window
+
+  if (searches == 0)
+    Menu_SetText(ref->menu.search, 0, "(None)");
+  else
+    Menu_RemoveItem(ref->menu.search, searchnum);
+
+  showSearch(ref->gnet.selectedsearch);
+}
+
+int vectorExtend(void *ptr, int structsize, int *entries, int *ref)
+{
+  // Doubles the size of an array and updates its values
+  //
+  // Needs to be passed:
+  //  a) Start of the array
+  //  b) Size of each element in the array
+  //  c) Number of entries in the array
+  //  d) Pointer to a variable which can be updated to reflect the new loc'n
+
+  // VERY DODGY FUNCTION - NEEDS TIDYING UP MAJORLY
+
+  void *newptr;
+
+  debug(DEBUG_LOWLEVEL, DEBUG_WORKINGS,
+        "Vector: Need to extend loc'n %p (%d entries, each " \
+        "%d bytes)\n", ptr, *entries, structsize);
+
+  debug(DEBUG_LOWLEVEL, DEBUG_DATA, "Old vector data was:\n");
+  debugRaw(DEBUG_LOWLEVEL, DEBUG_DATA, ptr, structsize * *entries);
+
+  // errorReport(0, "Sizeof = %d, loc'n %d", structsize * *entries * 2,
+  //                   (int)ptr);
+
+  newptr = realloc(ptr, structsize * *entries * 2);
+
+  if (newptr == NULL)
+  {
+    debug(DEBUG_LOWLEVEL, DEBUG_FAIL, "Vector extension failed\n");
+
+    return FALSE;
+  }
+  else
+  {
+    // Clears the memory (to zeroes)
+    // memset(ptr + (structsize * *entries), 0, (structsize * *entries));
+
+    debug(DEBUG_LOWLEVEL, DEBUG_AUTOACTION,
+          "Vector: Extended successfully\n");
+
+    //debug(50, "New vector data is:\n");
+    //debugRaw(50, ptr, structsize * *entries * 2);
+
+    *ref     = (int)newptr;
+    *entries = *entries * 2;
+
+    debug(DEBUG_LOWLEVEL, DEBUG_AUTOACTION,
+          "Vector: New loc'n is %p, with %d entries, size is now %d bytes\n",
+          newptr, *entries, structsize * *entries);
+
+    return TRUE;
+  }
+}
+
+void searchClearCurrent(void)
+{
+  // Clears received entries in the current search
+
+  int    searchnum, i;
+
+  struct search *search;
+  struct result *result;
+
+  searchnum = ref->gnet.selectedsearch;
+  search    = &ref->gnet.search[searchnum];
+
+  // Free up all the memory used by current results
+
+  result    = search->array;
+
+  for (i = 0; i < search->results; i++)
+    clearIndividualResult(&result[i]);
+
+  // Resize the array to its initial state
+
+  free(search->array);
+
+  search->array     = calloc(SEARCH_DEFAULT, sizeof(struct result));
+  search->arraysize = SEARCH_DEFAULT;
+
+  // Redisplay the search icons (none)
+
+  removeSearchIcons();
+
+  search->results = 0;
+}
+
+void searchDownloadFiles(void)
+{
+  int           searchnum, i;
+  struct search *search;
+
+  searchnum = ref->gnet.selectedsearch;
+  search    = &ref->gnet.search[searchnum];
+
+  for (i = 0; i < search->results; i++)
+  {
+    if (search->array[i].selected)
+    {
+      downloadFile(&search->array[i]);
+      listUnselectSelectedRow(i, ICON_SEARCH);
+    }
+  }
+
+  // Open up the downloads window
+  openNewPanes(ICON_DOWNLOADS);
+}
+
+void deleteSearchIcons(void)
+{
+  // Deletes all icons of the currently selected search
+
+  int icons, i, j;
+
+  icons = ref->gnet.searchicons;
+
+  for (i = 0; i < icons; i++)
+  {
+    for (j = 0; j < ICONLIST_SEARCH; j++)
+    {
+      Wimp_DeleteIcon(ref->win.search, (i * ICONLIST_SEARCH) + j);
+    }
+  }
+}
+
+void searchScrolledWindow(event_pollblock *event)
+{
+  // we need to note down the current scroll position (called from the
+  // pollOpenWindow function)
+
+  ref->gnet.search[ref->gnet.selectedsearch].windowpos =
+    event->data.openblock.scroll.y;
+
+  // Redraw icons in the search window
+
+  deleteSearchIcons();
+  redrawSearch(ref->gnet.selectedsearch);
+}

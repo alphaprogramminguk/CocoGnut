@@ -1,0 +1,4 @@
+extern void loadGWebCaches(void);
+extern int gwebAsk(void);
+extern int gwebHTTPConnect(const char *address);
+extern void gwebNewData(int num, const char *line);

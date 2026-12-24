@@ -1,0 +1,333 @@
+/* CocoGnut
+ *  by Marc Warne <marc@alpha-programming.co.uk>
+ *  © 2004 Alpha Programming
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "cocognut.h"
+#include <swis.h>
+#include "main.h"
+
+#include "connection_lib.h"
+#include "setup.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "gnet_core.h"
+#include "gui_setup.h"
+#include "namefont.h"
+#include "filestore.h"
+#include "statesave.h"
+#include "transfer.h"
+#include "debug.h"
+#include "database.h"
+#include "qrp.h"
+#include "hash.h"
+#include "donate.h"
+
+struct reference *ref;
+
+int main()
+{
+  icon_handle baricon;
+  int         messageArray[5];
+
+  /*
+  char        boobear[160];
+  strcpy(boobear, "'whee!'");
+  char        temp[160];
+  errorReport(0, "%d", snprintf(NULL, 0, "test"));
+
+  snprintf(NULL, 160, "SELECT test from %s banana", boobear);
+  errorReport(0, "%s", temp);
+  */
+
+  // Define ref
+  ref = calloc(1, sizeof(struct reference));
+
+  messageArray[0] = 0x4AF80;
+  messageArray[1] = 0x400C9;
+  messageArray[2] = message_HELPREQUEST;
+  messageArray[3] = message_QUIT;
+  messageArray[4] = 0;
+
+  Event_Initialise3("CocoGnut", 310, messageArray);
+  EventMsg_Initialise();
+  Resource_Initialise("Cocognut");
+
+  baricon = Icon_BarIcon("!cocognut", iconbar_RIGHT);
+
+  setup(baricon);
+
+  while (!ref->quit)
+    Event_PollIdle(5);
+
+  shutdown();
+
+  return(0);
+}
+
+static void setupAlphabet(void)
+{
+  // Find out what characters file names and icons are in. RISC OS 4 does not
+  // have the table, and is taken to be in Latin 1
+
+  int                alphabet, claimed;
+  const unsigned int *ucs;
+
+  if (_swix(OS_Byte, _INR(0,1) | _OUT(1), 71, 127, &alphabet) != NULL)
+    return;
+
+  if (alphabet == 111) // UTF-8
+    charsetSetAlphabet(NULL);
+  else if (_swix(OS_ServiceCall, _INR(1,3) | _OUT(1) | _OUT(4), 0x43, 8,
+                 alphabet, &claimed, &ucs) == NULL && claimed == 0)
+    charsetSetAlphabet(ucs);
+}
+
+void setup(icon_handle baricon)
+{
+  ref->quit = 0;
+  setupAlphabet();
+  setupNameFont();
+
+  // setupWindows needs this to choose the main window
+  #ifdef ENABLE_PRO
+    ref->gnet.settings.pro = TRUE;
+  #else
+    ref->gnet.settings.pro = FALSE;
+  #endif
+
+  #ifndef DEBUG_ONLYSTARTUP
+    debugStart();
+  #endif
+  setupMenus(baricon);
+  setupWindows();
+  #ifndef DEBUG_ONLYSTARTUP
+    setupGnet();
+    setupReadConfig();
+    setupIconEntries();
+    // Load in database files
+    #ifdef ENABLE_DATABASE
+      setupDatabase();
+      setupHash();
+    #endif
+    #ifdef ENABLE_FILESTORE
+      setupFilestore();
+    #endif
+    #ifdef ENABLE_QRP
+      setupQRP();
+    #endif
+    #ifdef ENABLE_NEWCORE
+      coreInit();
+    #endif
+
+    // Load in cache files
+    setupCore();
+
+    // Load in downloads/searches
+    setupStateSave();
+
+    // Set up GUI
+    setupGUI();
+  #endif
+
+  // Begin the periodic database transaction
+  #ifdef ENABLE_DATABASE
+    databaseBeginTransaction();
+    // shutdown();
+  #endif
+
+  #ifndef DEBUG_ONLYSTARTUP
+    splashText("Welcome to CocoGnut %s", VERSION);
+    ref->gnet.settings.splashRemove = Time_Monotonic() + 100;
+    ref->gnet.settings.setup = TRUE;
+
+    // Start connections if applicable
+    checkMinimumConnections();
+  #endif
+
+  #ifdef ENABLE_DONATE
+    donateCheckWindow();
+  #endif
+}
+
+void setupGnet()
+{
+  ref->gnet.current   = -1;
+  ref->gnet.trying    = 0;
+  ref->gnet.connected = 0;
+  ref->gnet.connected_legacy    = 0;
+  ref->gnet.connected_ultrapeer = 0;
+  ref->gnet.connected_leaf      = 0;
+  ref->gnet.downloads = 0;
+  ref->gnet.uploads   = 0;
+  ref->gnet.dl_trying = 0;
+  ref->gnet.ul_trying = 0;
+  ref->gnet.dl_queued = 0;
+  ref->gnet.ul_queued = 0;
+  ref->gnet.dl_stopped = 0;
+  ref->gnet.ul_stopped = 0;
+  ref->gnet.tries     = 0;
+  ref->gnet.searches  = 0;
+  ref->gnet.selectedsearch = 0;
+  ref->gnet.searchicons    = 0;
+  ref->gnet.port      = 0;
+  ref->gnet.gweb_trying_try  = 0;
+  ref->gnet.firewalled = TRUE;
+  ref->gnet.firewalledUDP = TRUE;
+  ref->gnet.firewallNextCheck = 0;
+  ref->gnet.firewallChecking  = 0;
+  ref->gnet.gwebcaches = 0;
+
+  ref->gnet.mode = AUTO;
+  randomBytes(&ref->gnet.serventid, sizeof(struct gnet_id));
+
+  ref->gnet.stats.incoming.pings     = 0;
+  ref->gnet.stats.incoming.pongs     = 0;
+  ref->gnet.stats.incoming.queries   = 0;
+  ref->gnet.stats.incoming.queryhits = 0;
+  ref->gnet.stats.incoming.pushs     = 0;
+  ref->gnet.stats.incoming.total     = 0;
+
+  ref->gnet.stats.outgoing.pings     = 0;
+  ref->gnet.stats.outgoing.pongs     = 0;
+  ref->gnet.stats.outgoing.queries   = 0;
+  ref->gnet.stats.outgoing.queryhits = 0;
+  ref->gnet.stats.outgoing.pushs     = 0;
+  ref->gnet.stats.outgoing.total     = 0;
+
+  ref->gnet.stats.outgoing.pongfails     = 0;
+  ref->gnet.stats.outgoing.queryhitfails = 0;
+  ref->gnet.stats.outgoing.pushfails     = 0;
+  ref->gnet.stats.outgoing.totalfails    = 0;
+
+  ref->gnet.stats.core.r_estimation  = 60 * 10;
+
+  // Temporary settings
+  ref->gnet.settings.queryDelay     = 1200;
+  ref->gnet.settings.initQueryDelay = 10;
+  ref->gnet.settings.ultrapeers_aim = 4;
+
+  strcpy(ref->gnet.null_valid, "");
+
+  ref->gnet.array    = calloc(MAX_GNETS,     sizeof(struct gnet));
+    ref->gnet.gnetarraysize = MAX_GNETS;
+
+  ref->gnet.try      = calloc(MAX_TRIES,     sizeof(struct try));
+  #ifdef ENABLE_QRP
+    ref->gnet.utry     = calloc(MAX_TRIES,     sizeof(struct try));
+  #endif
+  ref->gnet.download = calloc(MAX_DOWNLOADS, sizeof(struct download));
+  ref->gnet.upload   = calloc(MAX_UPLOADS,   sizeof(struct upload));
+
+  ref->win.viewing   = -1;
+
+  // Malloc'd configurations
+
+  ref->gnet.config.dir_download     = 0;
+  ref->gnet.settings.dir_download   = 0;
+
+  ref->gnet.config.dir_complete     = 0;
+  ref->gnet.settings.dir_complete   = 0;
+
+  ref->gnet.config.dir_shared   = calloc(FILESTORE_DIR_DEFAULT,
+                                         sizeof(struct dir));
+  ref->gnet.settings.dir_shared = calloc(FILESTORE_DIR_DEFAULT,
+                                         sizeof(struct dir));
+
+  // GUI
+
+  ref->gui.filerAction.searching = FALSE;
+  #ifdef ENABLE_DATABASE
+    ref->gui.fileHash.id = -1;
+  #endif
+
+  // Core
+
+  ref->gnet.core.recentStartTime = Time_Monotonic();
+
+  #ifdef ENABLE_DATABASE
+    ref->gnet.database.files = NULL;
+  #endif
+}
+
+void shutdown(void)
+{
+  #ifdef ENABLE_DATABASE
+    filestoreClear();
+  #endif
+
+  // Save downloads
+  saveDownloads();
+
+  // Save searches
+  saveSearches();
+
+  // Close connections
+  closeAllTransfers();
+  closeAllGnets();
+  closeListeningSocket();
+  confirmSocketsClosed();
+
+  // Save HostCache file
+  saveTries();
+
+  free(ref->gnet.array);
+
+  // Stop debugging
+  debugStop();
+
+  #ifdef ENABLE_DATABASE
+    // Close the database
+    databaseCommitTransaction();
+    closeDatabase();
+  #endif
+
+  loseNameFont();
+  Event_CloseDown();
+}
+
+void outputBacktrace(char prefix[])
+{
+  FILE *file;
+
+  file = fopen("<CocoGnut$Dir>.ErrorMsg", "a");
+
+  if (file == NULL)
+    return;
+
+  #warning BackTrace
+  //BackTrace_OutputToStreamWithPrefix(file, prefix);
+
+  fclose(file);
+}
+
+void swiError(os_error *er)
+{
+  // Called when an error has occurred on a SWI
+
+  FILE *file;
+
+  wimp_error(er);
+
+  file = fopen("<CocoGnut$Dir>.ErrorMsg", "a");
+
+  if (file == NULL)
+  {
+    errorReport(0, "Could not open file to output debugging " \
+                      "information");
+    return;
+  }
+
+  fprintf(file, "SWI Error: %s\n", er->errmess);
+  fprintf(file, "SWI Error: Backtrace follows:\n");
+  fprintf(file, "SWI Error:\n");
+
+  #warning BackTrace
+  //BackTrace_OutputToStreamWithPrefix(file, "SWI Error: ");
+
+  fclose(file);
+
+}

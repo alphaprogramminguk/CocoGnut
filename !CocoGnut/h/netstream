@@ -1,0 +1,46 @@
+/* One Gnutella connection's data: splits what arrives into messages and
+   queues what is to be sent, compressing either way if that was agreed.
+   Nothing here touches the network, so cross/test_wire.c can run it. */
+
+#ifndef COCOGNUT_NETSTREAM_H
+#define COCOGNUT_NETSTREAM_H
+
+#define STREAM_MAX_QUEUE 131072 /* Data waiting to be sent, in bytes */
+
+struct netStream
+  {
+    unsigned char *in;         /* Received and decompressed */
+    int           inLength;
+    int           inSize;
+    int           inUsed;      /* Bytes of the message last handed out */
+
+    const unsigned char *fed;  /* Received, not yet looked at */
+    int           fedLength;
+
+    unsigned char *out;        /* Ready to be sent */
+    int           outLength;
+    int           outSize;
+
+    struct z_stream_s *inflater; /* NULL if not compressed */
+    struct z_stream_s *deflater;
+  };
+
+/* A zeroed struct is ready for use, as is a freed one */
+extern void streamFree(struct netStream *s);
+
+/* From now on. Return FALSE if out of memory */
+extern int streamInflate(struct netStream *s);
+extern int streamDeflate(struct netStream *s);
+
+/* Give received data to streamFeed, then call streamNext until it returns 0.
+   It returns the length of a whole message and points to it, or -1 if the
+   data makes no sense. The message is valid until the next call. */
+extern void streamFeed(struct netStream *s, const void *data, int length);
+extern int streamNext(struct netStream *s, const unsigned char **message);
+
+/* Returns FALSE if the queue is full or memory is short: the connection is
+   then of no more use. Send from s->out and report it with streamSent. */
+extern int streamQueue(struct netStream *s, const void *data, int length);
+extern void streamSent(struct netStream *s, int length);
+
+#endif

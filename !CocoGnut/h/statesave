@@ -1,0 +1,5 @@
+extern void saveDownloads(void);
+extern void loadDownloads(void);
+extern void saveSearches(void);
+extern void loadSearches(void);
+extern void setupStateSave(void);

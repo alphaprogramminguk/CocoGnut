@@ -1,0 +1,18 @@
+extern int databaseQuery(char *sql, sqlite_vm **vm);
+extern int databaseQueryReport(char *sql, sqlite_vm **vm);
+extern int databaseQueryReportPrintf(char *sql, sqlite_vm **vm, ...);
+extern int databaseStep(sqlite_vm *vm, int *rows, const char ***colData,
+                        const char ***colNames);
+extern int databaseFinalise(sqlite_vm *vm, char **errMsg);
+extern int databaseFinaliseReport(sqlite_vm *vm);
+extern int databaseEscape(char *string, char **output);
+extern int databaseDiscardAndFinalise(sqlite_vm *vm, char **errmsg);
+extern int databaseDiscardAndFinaliseReport(sqlite_vm *vm, char **errmsg);
+extern int databaseQueryReportAndFinalise(char *sql);
+extern int databaseQueryAndFinalise(char *sql);
+extern int databaseCreateTable(char *sql);
+extern void setupDatabase(void);
+extern void closeDatabase(void);
+extern void databaseBeginTransaction(void);
+extern void databaseCommitTransaction(void);
+extern int databaseLastInsertRowID(void);

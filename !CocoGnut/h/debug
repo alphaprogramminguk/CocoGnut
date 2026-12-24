@@ -1,0 +1,35 @@
+// CocoGnut Debugging
+
+// Debugging types
+
+#define DEBUG_FILESTORE  1
+#define DEBUG_LOWLEVEL   2
+#define DEBUG_NETWORKING 4
+#define DEBUG_TRANSFER   8
+#define DEBUG_GNET       16
+#define DEBUG_HOSTCACHE  32
+#define DEBUG_GUI        64
+#define DEBUG_GWEBCACHE  128
+#define DEBUG_SETUP      256
+#define DEBUG_SECURITY   512
+#define DEBUG_DATABASE   1024
+
+#define DEBUG_COMMENTARY 255
+#define DEBUG_DATA       240
+#define DEBUG_WORKINGS   230
+#define DEBUG_DATAHEADER 200
+#define DEBUG_AUTOACTION 170
+#define DEBUG_ACTION     150
+#define DEBUG_FAIL       130
+#define DEBUG_WARNING    100
+#define DEBUG_ERROR      50
+
+extern void debugStart(void);
+extern void debugStop(void);
+extern void debug(int type, int level, const char *report, ...);
+extern void debugRaw(int type, int level, char *data, int length);
+extern void debugRawNoNewLine(int type, int level, char *data, int length);
+extern char debugGetStatus(void);
+extern void errorReport(int errornum, const char *report, ...);
+extern void errorReportFatal(int errornum, const char *report, ...);
+extern void splashText(const char *text, ...);

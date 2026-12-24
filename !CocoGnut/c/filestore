@@ -1,0 +1,764 @@
+// CocoGnut Filestore functions
+
+#include "cocognut.h"
+#include "filestore.h"
+
+#include "connection_lib.h"
+#include "search.h"
+#include "gnet_route.h"
+#include "database.h"
+#include "hash.h"
+#include "gnet_main.h"
+#include "stats.h"
+#include "gui_main.h"
+
+#ifdef ENABLE_FILESTORE
+#define Desk_filing_MAXLEAFLEN 256
+
+static char *filestoreFoldName(char *leafname)
+{
+  // What to compare searches with
+
+  char *name, *utf8 = NULL, *folded = NULL;
+
+  name = malloc(strlen(leafname) + 1);
+
+  if (name != NULL)
+  {
+    convertFilenameROS(leafname, name, FALSE);
+    utf8 = charsetToUTF8(name);
+  }
+
+  if (utf8 != NULL)
+    folded = charsetFold(utf8);
+
+  if (folded == NULL)
+    errorReportFatal(0, "Could not allocate memory for filename string(s)");
+
+  free(name);
+  free(utf8);
+  return folded;
+}
+
+#ifdef ENABLE_DATABASE
+
+int filestoreInsertFile(filing_fulldirentry *entry, int dirnum,
+                        int *filenum)
+{
+  // Insert the details of a file into the database
+
+  int  returnval, rows;
+  unsigned int size;
+  char *filename, *filename_lower, *escFilename, *escFilename_lower;
+  const char **dbReturn;
+  sqlite_vm *vm;
+
+  // Allocate memory
+
+  filename       = malloc(strlen(entry->name) + 1);
+  filename_lower = malloc(strlen(entry->name) + 1);
+
+  if (filename == NULL || filename_lower == NULL)
+    return SQLITE_NOMEM;
+
+  // Convert the filenames
+
+  convertFilenameROS(entry->name, filename, FALSE);
+  toLower(entry->name, filename_lower);
+
+  if (databaseEscape(filename,       &escFilename) ||
+      databaseEscape(filename_lower, &escFilename_lower))
+  {
+    errorReportFatal(0, "Could not allocate memory for filename string(s)");
+  }
+
+  databaseQueryReportPrintf("SELECT size,ROWID FROM file WHERE " \
+                            "dir=%d AND filename='%s'", &vm, dirnum,
+                            escFilename);
+  returnval = databaseStep(vm, &rows, &dbReturn, NULL);
+
+  if (returnval == SQLITE_ROW && dbReturn != NULL)
+    size = strtoul(dbReturn[0], NULL, 10);
+  else
+    size = -1;
+
+  if (returnval == SQLITE_DONE)
+  {
+    // This is an empty result
+
+    databaseFinaliseReport(vm);
+
+    databaseQueryReportPrintf("INSERT INTO file(filename, " \
+      "filename_lower, dir, size, found, sha1) VALUES" \
+      "('%s','%s',%d,%u,1,'*')", &vm, escFilename, escFilename_lower,
+      dirnum, entry->length);
+    databaseStep(vm, NULL, NULL, NULL);
+    databaseFinaliseReport(vm);
+
+    if (filenum != NULL)
+      *filenum = databaseLastInsertRowID();
+  }
+  else if (returnval == SQLITE_ROW)
+  {
+    // This already exists - check if the size matches
+
+    if (dbReturn != NULL)
+      size = strtoul(dbReturn[0], NULL, 10);
+    else
+      size = -1;
+
+    if (filenum != NULL)
+      *filenum = atoi(dbReturn[1]);
+
+    databaseFinaliseReport(vm);
+
+    if (size == entry->length)
+    {
+      // The size *does* match
+
+      databaseQueryReportPrintf("UPDATE file SET found=1 WHERE " \
+        "filename='%s' AND dir=%d", &vm, escFilename, dirnum);
+      databaseStep(vm, NULL, NULL, NULL);
+      databaseFinaliseReport(vm);
+    }
+    else
+    {
+      // The size *does not* match
+
+      debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "File found with different " \
+            "size - resetting (%s - was %d now %d)\n", escFilename,
+            size, entry->length);
+
+      databaseQueryReportPrintf("UPDATE file SET found=1,sha1='*'," \
+        "size=%d WHERE filename='%s' AND dir=%d", &vm, entry->length,
+        escFilename, dirnum);
+      databaseStep(vm, NULL, NULL, NULL);
+      databaseFinaliseReport(vm);
+    }
+  }
+  else
+  {
+    // An error occurred
+
+    databaseFinaliseReport(vm);
+  }
+
+  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION,
+        "Filestore: Added %d:\"%s\" (dir:%d,len:%d)\n",
+        (filenum == NULL ? -1 : *filenum), filename, dirnum, entry->length);
+
+  free(filename);
+  free(filename_lower);
+  free(escFilename);
+  free(escFilename_lower);
+
+  return SQLITE_OK;
+}
+
+#endif
+
+void filestoreScanDir(char *location)
+{
+  // Main function to scan a directory for all files and record them
+  // into the database
+
+  int                      offset = 0, dirnum, filenum, numRead, dbNum;
+  char                     *tempDirName;
+  struct filestore         *filestore;
+  filing_fulldirentry      entry;
+  #ifdef ENABLE_DATABASE
+    int                    returnval, cols;
+    char                   *escaped;
+    const char             **dbReturn, **dbReturn2;
+    sqlite_vm              *vm;
+  #endif
+
+  struct file              *file;
+
+  splashText("Scanning %s...", location);
+
+  filestore = &ref->gnet.filestore;
+
+  // Get directory information for this directory
+
+  #ifdef ENABLE_DATABASE
+    // Escape the location and see whether it already exists in the
+    // database (create it if it doesn't)
+
+    if (databaseEscape(location, &escaped))
+    {
+      errorReportFatal(0, "Could not allocate memory for string %s",
+                       location);
+    }
+
+    returnval = databaseQueryReportPrintf("SELECT ROWID FROM dir WHERE " \
+                "location='%s'", &vm, escaped);
+
+    if (returnval != SQLITE_OK)
+    {
+      free(escaped);
+      debug(DEBUG_FILESTORE, DEBUG_ERROR, "Database error occurred (%d) " \
+            "in filestoreScanDir. No files will be shared.", returnval);
+      return;
+    }
+
+    returnval = databaseStep(vm, &cols, &dbReturn, &dbReturn2);
+
+    if (returnval == SQLITE_ROW)
+    {
+      // This result already exists
+
+      if (dbReturn == NULL)
+        errorReportFatal(0, "Database: Nothing returned");
+
+      dirnum    = atoi(dbReturn[0]);
+      databaseFinaliseReport(vm);
+    }
+    else if (returnval == SQLITE_DONE)
+    {
+      // This is an empty result
+
+      databaseFinaliseReport(vm);
+      databaseQueryReportPrintf("INSERT INTO dir(location,found) VALUES" \
+                                "('%s',1)", &vm, escaped);
+      databaseStep(vm, NULL, NULL, NULL);
+      databaseFinaliseReport(vm);
+
+      dirnum = databaseLastInsertRowID();
+    }
+    else
+    {
+      // An error occurred
+
+      errorReport(0, "Database error occurred (%d), no files will be" \
+                  "shared", returnval);
+      free(escaped);
+      return;
+    }
+
+    free(escaped);
+  #else
+    dirnum    = filestore->dir_entries;
+
+    if (dirnum >= filestore->dir_arraysize)
+    {
+      if (!vectorExtend(filestore->dir, sizeof(filestore->dir[0]),
+                        &filestore->dir_arraysize, (int *)&filestore->dir))
+      {
+         errorReportFatal(0, "Unable to extend dir vector - %d" \
+                              "dirs processed", dirnum);
+         return;
+      }
+    }
+
+    filestore->dir_entries++;
+
+    // Save directory information
+
+    filestore->dir[dirnum].location = malloc(strlen(location) + 1);
+    strcpy(filestore->dir[dirnum].location, location);
+  #endif
+
+  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION,
+        "Filestore: New directory: %d:%s\n", dirnum, location);
+
+  // OS_GBPB 11 doesn't get filetype information
+
+  while (offset != -1)
+  {
+    //E(SWI(7, 5, SWI_OS_GBPB, 11, location, &entry, 1, offset, 255, "*",
+    //      NULL, NULL, NULL, &numRead, &offset));
+
+    numRead = 1;
+
+    E(Filing_ReadFullDirEntry(location, &entry, &numRead, &offset,
+      255, "*"));
+
+    if (numRead == 0)
+      break;
+
+    if (entry.objtype == filing_FILE)
+    {
+      // This is a FILE
+
+      // Get filestore file number
+
+      filenum = filestore->entries;
+
+      if (filenum >= filestore->arraysize)
+      {
+        if (!vectorExtend(filestore->array, sizeof(filestore->array[0]),
+                          &filestore->arraysize, (int *)&filestore->array))
+        {
+           errorReportFatal(0, "Unable to extend file vector - %d" \
+                             "files processed", filenum);
+           return;
+        }
+      }
+
+      filestore->entries++;
+      filestore->shared_kbytes += (unsigned int)entry.length >> 10;
+
+      // Save file information
+
+      #ifdef ENABLE_DATABASE
+        // Escape the location and see whether it already exists in the
+        // database (create it if it doesn't)
+
+        filestoreInsertFile(&entry, dirnum, &dbNum);
+      #else
+        dbNum = filenum;
+      #endif
+
+      debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "Adding at position %d " \
+            "(arraysize = %d, entries = %d\n", filenum,
+            filestore->arraysize, filestore->entries);
+
+      file = &filestore->array[filenum];
+
+      file->num            = dbNum;
+      file->filename_lower = filestoreFoldName(entry.name);
+
+      #ifndef ENABLE_DATABASE
+        file->filename       = malloc(strlen(entry.name) + 1);
+        convertFilenameROS(entry.name, file->filename, FALSE);
+
+        file->dir       = &ref->gnet.filestore.dir[dirnum];
+        file->size      = entry.length;
+        strcpy(file->sha1, "*");
+        file->bitrate   = 0;
+        file->seconds   = 0;
+
+        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION,
+             "Filestore: Added %d:\"%s\" (dir:%d,len:%d)\n",
+             filenum, file->filename, dirnum, entry.length);
+      #endif
+    }
+    else
+    {
+      // This is a DIRECTORY or IMAGE
+
+      // Recursively call this function
+
+      tempDirName = malloc(strlen(location) + strlen(entry.name) + 2);
+      sprintf(tempDirName, "%s.%s", location, entry.name);
+
+      filestoreScanDir(tempDirName);
+
+      free(tempDirName);
+    }
+  }
+}
+
+void filestoreCreate(void)
+{
+  // Scans all the directories for shared files and creates the filestore
+  // as appropriate
+
+  int              i;
+  struct filestore *filestore;
+
+  filestore = &ref->gnet.filestore;
+
+  // Allocate memory for filestore information
+
+  filestore->array = calloc(FILESTORE_DEFAULT,     sizeof(struct file));
+  filestore->dir   = calloc(FILESTORE_DIR_DEFAULT, sizeof(struct dir));
+
+  filestore->arraysize     = FILESTORE_DEFAULT;
+  filestore->dir_arraysize = FILESTORE_DIR_DEFAULT;
+
+  filestore->entries        = 0;
+  filestore->dir_entries    = 0;
+
+  filestore->shared_kbytes  = 0;
+
+  if (filestore->array == NULL || filestore->dir == NULL)
+    errorReportFatal(0, "Could not allocate memory for filestore");
+
+  Hourglass_On();
+
+  #ifdef ENABLE_DATABASE
+    // Start the filestore transaction delimiter
+
+    if (databaseQueryReportAndFinalise("BEGIN TRANSACTION filestore")
+        != SQLITE_OK)
+    {
+      errorReport(0, "Could not begin transaction - no files will be " \
+                  "shared");
+      return;
+    }
+
+    // Set the database entries as 'not found', so we can delete them
+    // after scanning each directory
+
+    if (databaseQueryReportAndFinalise("UPDATE file SET found=0;")
+        != SQLITE_OK ||
+        databaseQueryReportAndFinalise("UPDATE dir SET found=0;")
+        != SQLITE_OK)
+    {
+      // Query failed
+
+      errorReport(0, "No files will be shared");
+      return;
+    }
+  #endif
+
+  for (i = 0; i < ref->gnet.settings.dirs; i++)
+  {
+    filestoreScanDir(ref->gnet.settings.dir_shared[i].location);
+  }
+
+  #ifdef ENABLE_DATABASE
+    // Remove all file entries that have not been found
+
+    if (databaseQueryReportAndFinalise(
+          "DELETE FROM file WHERE found==0") != SQLITE_OK)
+    {
+      // Delete failed
+
+      errorReport(0, "Could not remove old shared files from the database");
+      return;
+    }
+
+    // Commit the filestore transaction
+
+    if (databaseQueryReportAndFinalise("COMMIT TRANSACTION filestore")
+        != SQLITE_OK)
+    {
+      errorReport(0, "Could not end transaction - continuing");
+    }
+  #endif
+
+  Hourglass_Off();
+}
+
+void setupFilestore(void)
+{
+  splashText("Scanning shared files...");
+
+  filestoreCreate();
+
+  #ifdef ENABLE_DATABASE
+    hashScanAndStart();
+  #endif
+
+  // Update status icon
+
+  updateStatusIconShare(0);
+}
+
+                        //////////////////////////////
+                        // File searching functions //
+                        //////////////////////////////
+
+#define FILESTORE_TOKENS 16
+#define FILESTORE_HITS   50 // Maximum amount of hits to return
+
+static int filestoreAddHit(struct wireWriter *w, int fileID)
+{
+  // Adds a file to a QueryHit. Returns FALSE if it did not fit
+
+  int         length = w->length;
+  char        hash[WIRE_SHA1], *name;
+  struct file *file;
+
+  file = filestoreFileInfo(fileID);
+
+  if (file == NULL)
+    return FALSE;
+
+  name = charsetToUTF8(file->filename);
+
+  if (name == NULL)
+  {
+    filestoreFreeFile(file);
+    return FALSE;
+  }
+
+  wireWrite32(w, fileID);
+  wireWrite32(w, file->size);
+  wireWriteString(w, name);
+  free(name);
+
+  // The hash is what makes others able to find the same file elsewhere.
+  // There is none until the file has been read
+
+  if (wireCopySha1(hash, file->sha1, strlen(file->sha1)))
+    wirePrintf(w, "urn:sha1:%s", hash);
+
+  wireWrite8(w, 0);
+
+  filestoreFreeFile(file);
+
+  // Leave space for the end of the message
+
+  if (w->bad || w->size - w->length < 7 + 16)
+  {
+    w->length = length;
+    w->bad    = FALSE;
+    return FALSE;
+  }
+
+  return TRUE;
+}
+
+void filestoreCheckQuery(int num, const struct wireHeader *head,
+                         const struct wireQuery *query)
+{
+  // Checks against the filestore whether the file is available, and replies
+  // if so
+
+  int               i, j, tokens = 0, hits = 0, returnval, firewalled;
+  char              *text, *token[FILESTORE_TOKENS], *next;
+  const char        **colData;
+  sqlite_vm         *vm;
+  struct file       *file;
+  struct wireWriter w;
+  static char       packet[16384];
+
+  firewalled = ref->gnet.firewalled || ref->gnet.port == 0;
+
+  // If we're not allowing any uploads, don't bother checking the filebase
+
+  if (ref->gnet.settings.ul_max == 0 || ref->gnet.filestore.entries == 0)
+    return;
+
+  // Neither of us could connect to the other (see sendQuery)
+
+  if (firewalled && (query->flags & 0xC0) == 0xC0)
+    return;
+
+  // Split the text into words. Only accept those with a length of at least 2
+
+  text = charsetFold(query->text);
+
+  if (text == NULL)
+    return;
+
+  for (next = strtok(text, CHARSET_SEPARATORS); next != NULL && tokens < FILESTORE_TOKENS;
+       next = strtok(NULL, CHARSET_SEPARATORS))
+  {
+    if (strlen(next) >= 2 || (next[0] >= '0' && next[0] <= '9'))
+      token[tokens++] = next;
+  }
+
+  // Start the QueryHit, with no hits in it as yet
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &head->id, DESCRIPTOR_QUERYHIT, head->hops + 2, 0);
+  wireWrite8(&w, 0);
+  wireWrite16(&w, ref->gnet.port);
+  wireWriteIP(&w, ref->gnet.settings.ip);
+  wireWrite32(&w, ref->gnet.settings.speed);
+
+  if (query->sha1[0] != 0)
+  {
+    // This has been checked to be a hash, so is safe to use here
+
+    returnval = databaseQueryReportPrintf("SELECT ROWID FROM file " \
+                  "WHERE sha1='%s' LIMIT 1", &vm, query->sha1);
+
+    if (returnval == SQLITE_OK)
+    {
+      if (databaseStep(vm, NULL, &colData, NULL) == SQLITE_ROW)
+        i = atoi(colData[0]);
+      else
+        i = -1;
+
+      databaseFinaliseReport(vm);
+
+      if (i != -1 && filestoreAddHit(&w, i))
+        hits++;
+    }
+  }
+  else if (tokens > 0)
+  {
+    for (i = 0; i < ref->gnet.filestore.entries && hits < FILESTORE_HITS;
+         i++)
+    {
+      file = &ref->gnet.filestore.array[i];
+
+      for (j = 0; j < tokens; j++)
+      {
+        if (strstr(file->filename_lower, token[j]) == NULL)
+          break;
+      }
+
+      // num refers to the actual file number
+
+      if (j == tokens)
+      {
+        if (!filestoreAddHit(&w, file->num))
+          break;
+
+        hits++;
+      }
+    }
+  }
+
+  free(text);
+
+  if (hits == 0)
+    return;
+
+  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Filestore: %d matches\n", hits);
+
+  packet[DESCRIPTOR_SIZE] = hits;
+
+  // Which flags mean something is in the first byte, and their values in the
+  // second. The push flag is the exception, with the two swapped
+
+  wireWriteBytes(&w, "COCO", 4);
+  wireWrite8(&w, 2);
+  wireWrite8(&w, FLAG_BUSY | (firewalled ? FLAG_PUSH : 0));
+  wireWrite8(&w, FLAG_PUSH |
+             (ref->gnet.uploads >= ref->gnet.settings.ul_max ? FLAG_BUSY
+                                                             : 0));
+  wireWriteBytes(&w, &ref->gnet.serventid, sizeof(struct gnet_id));
+
+  if (sendMessage(num, &w))
+    statsIncrement(OUT, DESCRIPTOR_QUERYHIT);
+}
+
+#ifdef ENABLE_DATABASE
+
+struct file *filestoreFileInfo(int index)
+{
+  // Returns a file structure containing information on the file
+  // (for database mode only)
+
+  int         returnval, cols;
+  const char  **colsVal;
+  sqlite_vm   *vm;
+  struct file *file;
+
+  returnval = databaseQueryReportPrintf("SELECT filename,filename_lower," \
+                            "dir,size,sha1 FROM file WHERE ROWID=%d",
+                            &vm, index);
+
+  if (returnval != SQLITE_OK)
+  {
+    debug(DEBUG_DATABASE, DEBUG_ERROR, "Database: filestoreFileInfo " \
+          "query failed (%d)\n", returnval);
+    return NULL;
+  }
+
+  returnval = databaseStep(vm, &cols, &colsVal, NULL);
+
+  if (returnval == SQLITE_ROW)
+  {
+    // Entry has been found
+
+    file = calloc(1, sizeof(struct file));
+
+    if (file != NULL)
+    {
+      file->filename       = strdup(colsVal[0]);
+      file->filename_lower = strdup(colsVal[1]);
+      copyText(file->sha1, sizeof(file->sha1), colsVal[4]);
+      file->dir            = filestoreDirInfo(atoi(colsVal[2]));
+      file->size           = strtoul(colsVal[3], NULL, 10);
+
+      if (file->filename == NULL || file->filename_lower == NULL ||
+          file->dir == NULL)
+      {
+        filestoreFreeFile(file);
+        file = NULL;
+      }
+    }
+  }
+  else
+  {
+    // An error has occurred or the entry could not be found
+
+    databaseFinaliseReport(vm);
+    return NULL;
+  }
+
+  databaseFinaliseReport(vm);
+
+  return file;
+}
+
+struct dir *filestoreDirInfo(int index)
+{
+  // Returns a directory structure containing information on the directory
+  // (for database mode only)
+
+  int         returnval, cols;
+  const char  **colsVal;
+  sqlite_vm   *vm;
+  struct dir  *dir;
+
+  returnval = databaseQueryReportPrintf("SELECT location FROM dir WHERE " \
+                                        "ROWID=%d", &vm, index);
+
+  if (returnval != SQLITE_OK)
+  {
+    debug(DEBUG_DATABASE, DEBUG_ERROR, "Database: filestoreDirInfo " \
+          "query failed (%d)\n", returnval);
+    return NULL;
+  }
+
+  returnval = databaseStep(vm, &cols, &colsVal, NULL);
+
+  if (returnval == SQLITE_ROW)
+  {
+    // Entry has been found
+
+    dir = calloc(1, sizeof(struct dir));
+
+    if (dir != NULL)
+    {
+      dir->location = strdup(colsVal[0]);
+
+      if (dir->location == NULL)
+      {
+        free(dir);
+        dir = NULL;
+      }
+    }
+  }
+  else
+  {
+    // An error has occurred or the entry could not be found
+
+    databaseFinaliseReport(vm);
+    return NULL;
+  }
+
+  databaseFinaliseReport(vm);
+
+  return dir;
+}
+
+#endif
+
+void filestoreFreeFile(struct file *file)
+{
+  if (file == NULL)
+    return;
+
+  free(file->filename);
+  free(file->filename_lower);
+  if (file->dir != NULL)
+    free(file->dir->location);
+
+  free(file->dir);
+  free(file);
+}
+
+                         /////////////////////////////
+                         ///// TIDY UP FUNCTIONS /////
+                         /////////////////////////////
+
+void filestoreClear(void)
+{
+  int i;
+
+  for (i = 0; i < ref->gnet.filestore.entries; i++)
+    free(ref->gnet.filestore.array[i].filename_lower);
+}
+
+#endif

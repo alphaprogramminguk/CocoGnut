@@ -1,0 +1,10 @@
+// CocoGnut upgrade detection functions
+
+
+#ifdef ENABLE_UPGRADE
+
+#include "cocognut.h"
+
+
+
+#endif

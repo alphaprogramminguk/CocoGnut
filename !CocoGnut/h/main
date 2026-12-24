@@ -1,0 +1,5 @@
+extern void setup(icon_handle baricon);
+extern void setupGnet(void);
+extern void shutdown(void);
+extern void outputBacktrace(char prefix[]);
+extern void swiError(os_error *er);

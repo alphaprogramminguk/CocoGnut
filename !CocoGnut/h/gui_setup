@@ -1,0 +1,5 @@
+extern void setupSplash(void);
+extern void removeSplash(void);
+extern void setupMenus(icon_handle baricon);
+extern void setupWindows(void);
+extern void setupGUI(void);

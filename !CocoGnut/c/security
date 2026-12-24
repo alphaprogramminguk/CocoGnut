@@ -1,0 +1,66 @@
+// CocoGnut Security functions
+
+#include "cocognut.h"
+#include "security.h"
+
+#include "gnet_core.h"
+
+#ifdef ENABLE_NEWCORE
+
+int checkDupAndInsert(const struct gnet_id *id, int type, int ip, int port)
+{
+  // Returns TRUE if this has been seen before
+
+  struct coreTable *position, *recentPos;
+  char             recentDir;
+  int              searchVal;
+
+  searchVal = coreSearch(id, type, &position, &recentPos, &recentDir);
+
+  // 1 is in the 'recent' table, so there is no need to insert it again
+
+  if (searchVal != 1)
+    coreInsert(recentPos, recentDir, id, type, port, ip);
+
+  return searchVal >= 0;
+}
+
+void coreSetRoute(const struct gnet_id *id, int type, int ip, int port)
+{
+  // Records which connection this ID can be reached by, in place of any
+  // previous one
+
+  struct coreTable *position, *recentPos;
+  char             recentDir;
+
+  if (coreSearch(id, type, &position, &recentPos, &recentDir) == 1)
+  {
+    position->ip   = ip;
+    position->port = port;
+  }
+  else
+    coreInsert(recentPos, recentDir, id, type, port, ip);
+}
+
+int coreGetRoute(const struct gnet_id *id, int type, int *ip, int *port)
+{
+  struct coreTable *position;
+
+  if (coreSearch(id, type, &position, NULL, NULL) < 0)
+    return FALSE;
+
+  *ip   = position->ip;
+  *port = position->port;
+  return TRUE;
+}
+
+#endif
+
+// Security Violations
+
+void gnetMessageNotNegotiated(int messageType, int connection)
+{
+  // Called when a Gnutellanet message has been sent that hasn't been
+  // previously authorised by a HTTP header, e.g. a Vendor-Message being
+  // sent without the Vendor-Message: HTTP header
+}

@@ -1,0 +1,108 @@
+<html>
+<head>
+  <title>CocoGnut User Manual</title>
+</head>
+
+<body bgcolor="#DDDDFF">
+  <center><p><img src="pics/cocognut.png" alt="CocoGnut - Peer-to-peer Filesharing for RISC OS"><p></p>
+  
+  <table width=99% cellspacing=5>
+  <tr>
+    <td valign=top>
+      <p><u>User Manual</u></p>
+      <p>
+      <a href="index.html">Intro/Copyright</a><br />
+      <a href="quickstart.html">Quick Start</a><br />
+      <a href="problems.html">Problems?</a><br />
+      <center><hr width=70%></center>
+      <a href="gnet.html">Gnutellanet</a><br />
+      <a href="download.html">Downloads</a><br />
+      <a href="search.html">Search</a><br />
+      <a href="monitor.html">Monitor</a><br />
+      <a href="stats.html">Statistics</a><br />
+      <a href="config.html">Configuration</a>
+      <center><hr width=70%></center>
+      <a href="gnutella.html">Gnutella Info</a><br />
+      <a href="thanks.html">'Thank You's</a><br />
+      <a href="gwebcache.html">GWebCache</a><br />
+      <a href="virwarn.html">Virus Warning</a><br />
+      </p>
+      
+      <center>
+      <p>
+      <a href="http://www.alpha-programming.co.uk/">
+      <img src="pics/alpha.gif" alt="" border=0></a>
+      </p>
+      </center>
+    </td>
+    
+    <td width=1 bgcolor="#000000">
+    </td>
+    
+    <td valign=top>
+
+<!-- END OF HEADER -->
+
+      <a name="intro" />
+      <p><u>User Manual</u></p>
+      
+      <table><tr><td width=10></td><td>
+
+        <p>This is the user manual for <em>CocoGnut</em>. In order to be able to use CocoGnut as quickly as possible, we recommend you follow the <a href="quickstart.html">Quick Start</a> guide. For more details of CocoGnut's features, please refer to the links on the left of this page. Please note that the graphics may differ slightly to those of CocoGnut on your system.</p>
+
+        <p>These pages are available <a href="http://www.alpha-programming.co.uk/software/cocognut/manual/">online</a> and are
+        likely to be more up-to-date than your local copy.</p>
+
+	<p>If you have any queries, or want support, please e-mail <a href="mailto:marc@alpha-programming.co.uk">Marc Warne</a> directly or refer to the <a href="mailing.html">mailing list</a>.
+
+      </td></tr></table>
+
+      <a name="copyright" />
+      <p><u>License</u></p>
+      
+      <table><tr><td width=10></td><td>
+      
+        <p>Copyright &copy; 2003-2005, 2026 Marc Warne. CocoGnut is free software under the MIT licence:</p>
+
+        <p>Permission is hereby granted, free of charge, to any person obtaining a copy
+        of this software and associated documentation files (the "Software"), to deal
+        in the Software without restriction, including without limitation the rights
+        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+        copies of the Software, and to permit persons to whom the Software is
+        furnished to do so, subject to the following conditions:</p>
+
+        <p>The above copyright notice and this permission notice shall be included in all
+        copies or substantial portions of the Software.</p>
+
+        <p>THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+        SOFTWARE.</p>
+
+        <p>Please share and download only what you have the right to. That is your responsibility, not that of the authors of CocoGnut.</p>
+
+        <p>CocoGnut uses <a href="http://www.riscos.info/desklib/">DeskLib</a>, <a href="http://www.riscos.info/">UnixLib</a>, <a href="http://www.reallysmall.co.uk/Pages/normal/software/database/sqlite/sqlite.html">SQLiteLib</a> and <a href="http://www.gzip.org/">zlib</a>. Thanks are given to the respective authors of these libraries. Their licences are in the file <a href="../Licences">Licences</a> inside !CocoGnut.</p>
+      
+      </td></tr></table>
+
+    </td>
+  </tr>
+  </table>
+
+<!-- START OF FOOTER -->
+
+  <hr />
+  <p align="right">
+    <i>
+      CocoGnut by <a href="mailto:marc@alpha-programming.co.uk">Marc Warne</a> of
+      <a href="http://www.alpha-programming.co.uk/">Alpha Programming</a><br />
+      <a href="http://www.alpha-programming.co.uk/software/cocognut/">
+      http://www.alpha-programming.co.uk/software/cocognut/</a>
+    </i>
+  </p>
+  
+</body>
+</html>

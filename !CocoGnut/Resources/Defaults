@@ -1,0 +1,44 @@
+| CocoGnut choices
+
+Version=121
+
+| NB: MaxSingleHost and MaxUploadsSingleHost do not yet work
+
+Port=6346
+
+ForceIP=0
+IPAddress=
+
+| Gnutellanet Connections
+
+AllowIncoming=1
+
+GnetPeerMode=0
+GnetMin=0
+GnetMax=0
+GnetUltrapeers=3
+GnetTryMax=20
+
+| GUI
+
+WindowLogo=1
+Donate=0
+
+| Downloading
+
+DirectoryDownloading=<CocoGnut$Dir>.^.Downloading
+DirectoryComplete=<CocoGnut$Dir>.^.Complete
+
+MaxDownloads=32
+MaxSingleHost=1
+
+| Uploading
+
+MaxUploads=3
+MaxUploadsSingleHost=2
+
+| Sharing
+
+ReportedSpeed=0
+
+|DirUpload=<Directory>

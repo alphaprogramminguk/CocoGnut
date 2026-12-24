@@ -1,0 +1,391 @@
+// Handles all connections from a null poll
+
+#include "cocognut.h"
+#include "poll_handler.h"
+
+#include "connection_lib.h"
+#include "gui_main.h"
+#include "gui_list.h"
+#include "gui_setup.h"
+#include "donate.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "download.h"
+#include "upload.h"
+#include "transfer.h"
+#include "gnet_con_init.h"
+#include "uhc.h"
+#include "timeout.h"
+#include "hash.h"
+#include "database.h"
+
+void connectStatus(int num, int status)
+{
+  struct gnet *slot;
+  char        *errortext;
+
+  if (num >= MAX_GNETS)
+  {
+    // Something's gone seriously wrong
+
+    errorReportFatal(0, "connectStatus is out of bounds!");
+  }
+
+  slot = &ref->gnet.array[num];
+
+  switch (status)
+  {
+    case 1:// Resolving
+      setStatusText(num, "Resolving...");
+      slot->status = STATUS_RESOLVING;
+      break;
+
+    case 2:// Trying to connect
+      setStatusText(num, "Connecting...");
+      slot->status = STATUS_CONNECTING;
+      break;
+
+    case 4:// Connected
+      setStatusText(num, "Connected");
+      slot->status = STATUS_CONNECTED;
+      timeoutReset(ICON_GNUTELLANET, num);
+      connectedSocket(num);
+      break;
+
+    default:// Error condition
+      errortext = socketDecodeState(status);
+
+      if ((status == -1) || (status == -2) ||
+          (status == -5) || (status == -6))
+      {
+        removeTry(slot->ip, slot->port);
+      }
+
+      switch (status)
+      {
+        case -1:
+          closeConnection(num, "Host not found");
+          break;
+
+        case -2:
+          closeConnection(num, "Resolve failure");
+          break;
+
+        default:
+          closeConnection(num, errortext);
+          break;
+      }
+      break;
+  }
+}
+
+void transferStatus(int num, int newstatus, int type)
+{
+  int             *status;
+  char            *errortext;
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+      status = &ref->gnet.download[num].status;
+      break;
+
+    case ICON_UPLOADS:
+      status = &ref->gnet.upload[num].status;
+      break;
+
+    default:
+      // C suppressor
+      return;
+      break;
+  }
+
+  switch (newstatus)
+  {
+    case 1:// Resolving
+      setTransferStatusText(num, "Resolving...", type);
+      *status = STATUS_RESOLVING;
+      break;
+
+    case 2:// Trying to connect
+      setTransferStatusText(num, "Connecting...", type);
+      *status = STATUS_CONNECTING;
+      break;
+
+    case 4:// Connected
+      setTransferStatusText(num, "Connected", type);
+      *status = STATUS_CONNECTED;
+      timeoutReset(type, num);
+
+      switch (type)
+      {
+        case ICON_DOWNLOADS:
+          downloadConnectedSocket(num);
+          break;
+
+        case ICON_UPLOADS:
+          uploadConnectedSocket(num);
+          break;
+      }
+      break;
+
+    default:// Error condition
+      errortext = socketDecodeState(newstatus);
+      transferCloseConnection(num, errortext, TRUE, type);
+
+      if (type == ICON_DOWNLOADS)
+      {
+        // Override the normal retry time
+        setTransferRetryTime(num, ref->gnet.settings.retry_error);
+      }
+      break;
+  }
+}
+
+void serviceTransfers(int type)
+{
+  int             i, status, newstatus, max, socket;
+
+  if (type == ICON_DOWNLOADS)
+    max = MAX_DOWNLOADS;
+  else
+    max = MAX_UPLOADS;
+
+  for (i = 0; i < max; i++)
+  {
+    if (type == ICON_DOWNLOADS)
+    {
+      status = ref->gnet.download[i].status;
+      socket = ref->gnet.download[i].socket;
+    }
+    else
+    {
+      status = ref->gnet.upload[i].status;
+      socket = ref->gnet.upload[i].socket;
+    }
+
+    switch (status)
+    {
+      case STATUS_DOINGSODALL:// Empty
+      case STATUS_STOPPED:    // Stopped
+        continue;
+
+      case STATUS_RESOLVING:// Still trying to resolve
+        newstatus = socketCheckState(socket);
+
+        // Set up display details and new status if necessary
+
+        if (newstatus != 1)
+          transferStatus(i, newstatus, type);
+
+        break;
+
+      case STATUS_CONNECTING:// Attempting to establish connection
+        newstatus = socketCheckState(socket);
+
+        // Set up display details and new status if necessary
+
+        if (newstatus != 2)
+          transferStatus(i, newstatus, type);
+
+        break;
+
+      case STATUS_CONNECTED:// Connection established; let's go!
+        transferConnectionPoll(i, type);
+        break;
+    }
+
+    timeoutCheck(type, i);
+  }
+}
+
+BOOL poll(event_pollblock *event, void *passed)
+{
+  int              i, status, arraysize, time;
+  static int       prevPollSecond = 0;
+  struct gnet      *slot;
+  struct reference *ref;
+
+  /*
+    Called all the time. In RISC OS, this is done by catching null
+    Wimp_Polls. Otherwise, a main loop could be do { poll() } while (!quit);
+
+       1. See if any gnet connections need servicing
+       2. See if any transfers need servicing
+  */
+
+  // If we haven't set up yet, then exit this routine
+
+  #ifdef DEBUG_ONLYSTARTUP
+    return TRUE;
+  #endif
+
+  ref       = (struct reference *)passed;
+  arraysize = ref->gnet.gnetarraysize;
+
+  if (!ref->gnet.settings.setup)
+    return TRUE;
+
+  time = Time_Monotonic();
+
+  // 0. Make sure we get called again, for a null poll, in 5cs, so we
+  //    get up to 20 null polls per second max
+
+  // Event_ClaimNullIdleInterval(poll, 5, ref);
+
+  // 0b. Call pollEverySecond if it hasn't been called for at least one
+  //     second
+
+  if (time >= prevPollSecond)
+  {
+    pollEverySecond(time);
+    prevPollSecond = time + 100;
+  }
+
+  // 1. See if any gnet connections need servicing
+
+  for (i = 0; i < arraysize; i++)
+  {
+    slot = &ref->gnet.array[i];
+
+    if (slot->status == STATUS_DOINGSODALL)
+      continue;
+
+    switch (slot->status)
+    {
+      case STATUS_RESOLVING:// Still trying to resolve
+        status = socketCheckState(slot->socket);
+
+        // Set up display details and new status if necessary
+
+        if (status != 1)
+          connectStatus(i, status);
+
+        break;
+
+      case STATUS_CONNECTING:// Attempting to establish connection
+        status = socketCheckState(slot->socket);
+
+        if (status != 2)
+        {
+          // Set up display details and new status if necessary
+
+          connectStatus(i, status);
+        }
+        break;
+
+      case STATUS_CONNECTED:// Connection established; let's go!
+        connectionPoll(i);
+        break;
+    }
+
+    // Check for timeout (and removing the connection)
+    timeoutCheck(ICON_GNUTELLANET, i);
+  }
+
+  // 2. See if any transfers need servicing
+
+  serviceTransfers(ICON_DOWNLOADS);
+  serviceTransfers(ICON_UPLOADS);
+  downloadCheckPoll();
+
+  return(TRUE);
+}
+
+BOOL pollEverySecond(int time)
+{
+  // This function is called every second
+
+  int              status, i;
+  static int       prevPollFiveMinutes = 0, lighton = 1;
+
+  if (time >= prevPollFiveMinutes)
+  {
+    pollEveryFiveMinutes(time);
+    prevPollFiveMinutes = time + 5 * 60 * 100;
+  }
+
+  // Functions which need to be called every second:
+
+  // 1. Service any queued downloads (retrying)
+
+  transferSecondPoll();
+
+  // 2. Replace any lost connections, and find more hosts if necessary
+
+  checkMinimumConnections();
+  findHosts(time);
+
+  // 3. See if there are any new incoming connections
+
+  if (ref->gnet.settings.allow_incoming && ref->gnet.port)
+  {
+    // If we allow incoming connections and the port != 0
+
+    status = socketAccept(ref->gnet.socket);
+
+    if (status >= 0)
+    {
+      // We have a new connection!
+
+      insertSocket(status);
+
+      i = incomingConnection(status);
+
+      if (i == -1)
+      {
+        // Unable to establish room for this connection. We'll have to
+        // close it straight away
+
+        closeSocket(status);
+      }
+    }
+  }
+
+  // 4. Remove the splash screen if it's been on long enough
+
+  if (ref->win.splash != NULL && ref->gnet.settings.splashRemove <= time)
+    removeSplash();
+
+  // 5. Service any hashing in progress
+
+  #ifdef ENABLE_DATABASE
+    if (ref->gui.fileHash.id != -1)
+      hashSecondPoll();
+  #endif
+
+  // 6. Poll the firewall detection handler
+
+  if (ref->gnet.firewallChecking)
+    firewallSecondPoll(time);
+
+  // 7. Update the status lights if necessary
+
+  #ifdef ENABLE_PRO
+    updateStatusIconGnutella(lighton);
+    lighton = !lighton;
+  #endif
+
+  return TRUE;
+}
+
+BOOL pollEveryFiveMinutes(int time)
+{
+  // Called every five minutes
+
+  #ifdef ENABLE_DATABASE
+    if (ref->gnet.database.files != NULL)
+    {
+      databaseCommitTransaction();
+      databaseBeginTransaction();
+    }
+  #endif
+
+  // Check the firewall status
+
+  if (time >= ref->gnet.firewallNextCheck && !ref->gnet.firewallChecking &&
+      !ref->gnet.settings.force_ip)
+    firewallCheckNow();
+
+  return TRUE;
+}

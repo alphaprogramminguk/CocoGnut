@@ -1,0 +1,175 @@
+// Finding hosts to connect to, by UDP host caches where possible
+//
+// A UDP host cache answers a ping with a pong that lists hosts it knows. One
+// small packet each way is all it takes, unlike with a GWebCache
+
+#include "cocognut.h"
+#include "uhc.h"
+
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gnet_hostcache.h"
+#include "gnet_route.h"
+#include "gwebcache.h"
+#include "gui_main.h"
+
+#define MAX_UDPCACHES 16
+#define UDP_TIMEOUT   1000 // Includes finding its address
+
+struct udpCache
+  {
+    char name[128];
+    int  port;
+    int  asked; // When we last asked it (0 for never)
+  };
+
+static struct udpCache caches[MAX_UDPCACHES];
+static int             count = 0;
+
+// The cache we are asking
+
+static struct udpCache *current = NULL;
+static int             resolved, socket;
+static struct gnet_id  messageid;
+
+void loadUDPHostCaches(void)
+{
+  // Each line is <host>:<port>
+
+  FILE *file;
+  char line[256];
+
+  file = fopen("<CocoGnut$Dir>.Resources.UDPCaches", "r");
+
+  if (file == NULL)
+    return;
+
+  while (count < MAX_UDPCACHES && fgets(line, sizeof(line), file) != NULL)
+  {
+    if (line[0] != '|' && sscanf(line, "%127[^: ]:%d", caches[count].name,
+                                 &caches[count].port) == 2)
+      count++;
+  }
+
+  fclose(file);
+}
+
+static int askNext(int time)
+{
+  int i, first;
+
+  if (count == 0)
+    return FALSE;
+
+  first = randomInt(count);
+
+  for (i = 0; i < count; i++)
+  {
+    current = &caches[(first + i) % count];
+
+    if (current->asked == 0 || time - current->asked > DELAY_RETRYCACHE)
+    {
+      socket = netOpenUDP();
+
+      if (socket < 0)
+        break;
+
+      current->asked = time;
+      resolved       = FALSE;
+      messageid      = header();
+
+      debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION, "UDP host cache: Asking " \
+            "%s\n", current->name);
+      Icon_SetText(ref->win.main, ICON_STATUS, "Looking for hosts...");
+      return TRUE;
+    }
+  }
+
+  current = NULL;
+  return FALSE;
+}
+
+static void stopAsking(void)
+{
+  netCloseSocket(socket);
+  current = NULL;
+}
+
+static void sendAsk(int ip)
+{
+  // A ping with the GGEP extension SCP, "supports cached pongs". The value 0
+  // says we are a leaf, so asks for Ultrapeers with room for leaves (1 would
+  // ask for those with room for another Ultrapeer)
+
+  static const unsigned char scp[] = {0xC3, 0x83, 'S', 'C', 'P', 0x41, 0};
+
+  char              packet[64];
+  struct wireWriter w;
+
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, &messageid, DESCRIPTOR_PING, 1, 0);
+  wireWriteBytes(&w, scp, sizeof(scp));
+  netSendTo(socket, ip, current->port, packet, wireFinish(&w));
+}
+
+static void pollAsk(int time)
+{
+  int             ip, port, length, hosts, i, added = 0;
+  static char     packet[4096];
+  struct wireHost host[128];
+
+  if (time - current->asked > UDP_TIMEOUT)
+  {
+    stopAsking();
+    return;
+  }
+
+  if (!resolved)
+  {
+    i = netResolve(current->name, &ip);
+
+    if (i < 0)
+      stopAsking();
+    else if (i == 0)
+    {
+      resolved = TRUE;
+      sendAsk(ip);
+    }
+
+    return;
+  }
+
+  // Anybody can send to our port, but only the cache knows our message ID
+
+  while ((length = netReceiveFrom(socket, packet, sizeof(packet), &ip,
+                                  &port)) > 0)
+  {
+    hosts = wireReadHosts(packet, length, &messageid, host, 128);
+
+    if (hosts < 0)
+      continue;
+
+    for (i = 0; i < hosts; i++)
+      added += addTry(host[i].ip, host[i].port, ULTRAPEER);
+
+    debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION, "UDP host cache: Got %d " \
+          "hosts, %d of them new\n", hosts, added);
+    updateHostcacheStatusText(ULTRAPEER);
+    stopAsking();
+    return;
+  }
+}
+
+void findHosts(int time)
+{
+  // Called every second
+
+  if (current != NULL)
+    pollAsk(time);
+
+  // Do not bother anybody while there are other hosts to try
+
+  else if (allowIncoming() && ref->gnet.trying == 0 && !triesAvailable() &&
+           !askNext(time))
+    gwebAsk();
+}

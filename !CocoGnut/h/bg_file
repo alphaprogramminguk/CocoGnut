@@ -1,0 +1,2 @@
+extern int filerActionMove(char *filename);
+extern void filerActionReply(event_pollblock *event);

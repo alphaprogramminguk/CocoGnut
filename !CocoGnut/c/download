@@ -1,0 +1,1022 @@
+// CocoGnut downloading functions
+
+#include "cocognut.h"
+#include "download.h"
+
+#include "poll_handler.h"
+#include "connection_lib.h"
+#include "gnet_main.h"
+#include "gnet_route.h"
+#include "gnet_con_init.h"
+#include "gnet_route.h"
+#include "gui_main.h"
+#include "gui_list.h"
+#include "namefont.h"
+#include "bg_file.h"
+#include "bigfile.h"
+#include "timeout.h"
+#include "transfer.h"
+#include "setup.h"
+
+int activeDownloads(void)
+{
+  return (ref->gnet.dl_trying + ref->gnet.dl_stopped + ref->gnet.downloads);
+}
+
+static void downloadFinished(int num)
+{
+  // All of it is on the disc. If we know its hash, downloadCheckPoll makes
+  // sure that it is what we asked for
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  decrementDownloads(num);
+  ref->gnet.dl_stopped++;
+
+  if (download->sha1[0] == 0)
+    transferCompleted(num);
+  else
+  {
+    download->status  = STATUS_CHECKING;
+    download->checked = 0;
+    setDownloadStatusText(num, "Checking...");
+  }
+
+  updateStatusIcons(DOWNLOADS);
+}
+
+static int downloadReady(int num)
+{
+  // Finds how much of the file is on the disc. Returns FALSE if there is
+  // nothing to ask the other end for
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+  download->received = 0;
+
+  if (Filing_GetObjType(download->pathname) == filing_DIRECTORY)
+  {
+    downloadCloseConnection(num, "Directory Clash", FALSE);
+
+    errorReport(0, "A directory exists with the name %s and I " \
+                 "cannot save this file because it clashes.",
+                 download->localname);
+    return FALSE;
+  }
+
+  // If there is no such file, this leaves it at 0
+
+  if (!bigSize(download->pathname, &download->received))
+    download->received = 0;
+
+  if (download->received > download->size)
+  {
+    downloadCloseConnection(num, "Larger file is in the way", FALSE);
+    return FALSE;
+  }
+
+  if (download->received == download->size)
+  {
+    if (download->status == STATUS_CONNECTED)
+      closeSocket(download->socket);
+
+    downloadFinished(num);
+    return FALSE;
+  }
+
+  return TRUE;
+}
+
+void downloadStart(int num)
+{
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  // Initialise flags for use regardless of connection type
+
+  if (download->file != 0)
+  {
+    bigClose(download->file);
+    download->file = 0; // No file handle yet
+  }
+
+  if (!downloadReady(num))
+    return;
+
+  // We must check whether we are doing a normal connection, or performing
+  // a push
+
+  if (!download->flagPush)
+  {
+    // Try to do a normal download
+
+    strcpy(download->info, "Connecting...");
+
+    // And finally ask EasyNet nicely to connect to the host
+
+    download->socket = socketConnectToAddr(download->ip, download->port);
+
+    download->status = STATUS_CONNECTING;
+    timeoutReset(ICON_DOWNLOADS, num);
+  }
+  else
+  {
+    // It's a push download
+
+    sendPush(num);
+  }
+}
+
+void downloadFile(struct result *result)
+{
+  int    dlnum = -1, position, i, lost;
+  char   *c;
+  unsigned int sum = 0;
+  struct download *download;
+
+  debug(DEBUG_TRANSFER, DEBUG_ACTION,
+        "Attempting to download filename %s\n", result->filename);
+
+  if (result->size > MAX_FILESIZE)
+  {
+    errorReport(0, "RISC OS cannot hold files of 4GB or more: %s",
+                result->localname);
+    return;
+  }
+
+  if (result->size == 0)
+  {
+    errorReport(0, "There is nothing in this file: %s", result->localname);
+    return;
+  }
+
+  // The download number is the number of the first free download
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    if (ref->gnet.download[i].status == STATUS_DOINGSODALL)
+    {
+      dlnum = i;
+      break;
+    }
+  }
+
+  if (dlnum == -1)
+  {
+    errorReport(0, "Maximum number of downloads (%d) reached",
+                 MAX_DOWNLOADS);
+    return;
+  }
+
+  position = activeDownloads();
+  download = &ref->gnet.download[dlnum];
+
+  // File information: its name, its RISC OS name, and full pathname
+
+  download->filename        = strdup(result->filename);
+  download->localname       = charsetToLocal(result->filename, &lost);
+  download->fontname        = nameForFont(result->filename);
+  download->filename_riscos = NULL;
+  download->pathname        = NULL;
+
+  if (download->localname != NULL)
+  {
+    i = strlen(download->localname) * 2 + 9; // With the prefix below
+
+    download->filename_riscos = malloc(i + 1);
+    download->pathname        = malloc(i +
+                                strlen(ref->gnet.config.dir_download) + 2);
+  }
+
+  if (download->filename == NULL || download->filename_riscos == NULL ||
+      download->pathname == NULL)
+  {
+    free(download->filename);
+    free(download->localname);
+    free(download->fontname);
+    free(download->filename_riscos);
+    free(download->pathname);
+
+    errorReport(0, "Out of memory to allocate download space (1)");
+    return;
+  }
+
+  // Names in Japanese, say, may all become the same row of underscores. Keep
+  // the files apart, or one would be taken for the start of the other
+
+  if (lost > 0)
+  {
+    for (c = download->filename; *c != 0; c++)
+      sum = sum * 31 + (unsigned char)*c;
+
+    sprintf(download->filename_riscos, "%08X-", sum);
+  }
+
+  convertFilenameROS(download->localname,
+                     download->filename_riscos + (lost > 0 ? 9 : 0), TRUE);
+
+  sprintf(download->pathname, "%s.%s", ref->gnet.config.dir_download,
+          download->filename_riscos);
+
+  download->index     = result->index;
+  download->flagPush  = result->flagPush;
+  download->flagBusy  = result->flagBusy;
+  download->serventid = result->serventid;
+  strcpy(download->sha1, result->sha1);
+
+  // Queue information
+
+  download->queued    = FALSE;
+  download->retry     = 0;
+  download->retries   = 0;
+
+  // File handling information
+
+  download->accepted   = FALSE;
+  download->received   = 0;
+  download->size       = result->size;
+  download->status     = STATUS_RESERVED;
+  download->binary     = BINARY_INIT;
+  download->push       = FALSE;
+  download->skip       = 0;
+  download->file       = 0;
+
+  // GUI information
+
+  download->selected   = FALSE;
+
+  // Connectivity information
+
+  download->ip         = result->ip;
+  download->port       = result->port;
+  strcpy(download->iptext, result->iptext);
+
+  // Update the amount of downloads attempted
+
+  ref->gnet.dl_trying++;
+  updateStatusIcons(DOWNLOADS);
+
+  // Create the relevent icons
+
+  if (ref->win.viewing == ICON_DOWNLOADS)
+    download->icon = createDownloadLine(download, position);
+
+  downloadStart(dlnum);
+}
+
+void downloadView(void)
+{
+  int i, downloads, entries_progress = 0, entries_queue = 0, thisentry;
+  struct download *download;
+
+  downloads = activeDownloads() + ref->gnet.dl_queued;
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    download = &ref->gnet.download[i];
+
+    // Don't display this if it's not active
+
+    if (download->status == STATUS_DOINGSODALL)
+      continue;
+
+    // We have to keep track of what position each icon should go in
+
+    if (download->queued)
+    {
+      thisentry = entries_queue;
+      entries_queue++;
+    }
+    else
+    {
+      thisentry = entries_progress;
+      entries_progress++;
+    }
+
+    download->icon = createDownloadLine(download, thisentry);
+  }
+}
+
+int downloadFromIconBase(int iconbase, char queued)
+{
+  int i, pos = -1;
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    if ((ref->gnet.download[i].status != STATUS_DOINGSODALL) &&
+        (ref->gnet.download[i].icon   == iconbase))
+    {
+      if (( queued &&  ref->gnet.download[i].queued) ||
+          (!queued && !ref->gnet.download[i].queued))
+      {
+        pos = i;
+        break;
+      }
+    }
+  }
+
+  return pos;
+}
+
+void decrementDownloads(int num)
+{
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  if (download->queued)
+    ref->gnet.dl_queued--;
+  else
+    switch (download->status)
+    {
+      case STATUS_CONNECTED:
+        ref->gnet.downloads--;
+        break;
+
+      case STATUS_STOPPED:
+      case STATUS_COMPLETED:
+      case STATUS_CHECKING:
+        ref->gnet.dl_stopped--;
+        break;
+
+       default:
+        ref->gnet.dl_trying--;
+        break;
+    }
+}
+
+void downloadFlipPosition(int num)
+{
+  int queued;
+
+  // Changes a queued download into an active item and vice-versa
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+  queued   = !download->queued;
+
+  // Update the GUI, normally
+
+  if (ref->win.viewing == ICON_DOWNLOADS)
+    GUIlistRemoveRow(num, ICON_DOWNLOADS + 256 * !queued);
+
+  decrementDownloads(num);
+
+  download->queued   = queued;
+  download->selected = FALSE;
+
+  if (ref->win.viewing == ICON_DOWNLOADS)
+  {
+    if (queued)
+    {
+      download->icon = createDownloadLine(download, ref->gnet.dl_queued);
+
+      checkWindowHeight(ref->win.download, activeDownloads() * 40);
+    }
+    else
+    {
+      download->icon = createDownloadLine(download, activeDownloads());
+
+      checkWindowHeight(ref->win.downqueue, ref->gnet.dl_queued * 40);
+    }
+  }
+
+  if (queued)
+  {
+    ref->gnet.dl_queued++;
+    download->status = STATUS_RESERVED;
+  }
+
+  updateStatusIcons(DOWNLOADS);
+}
+
+void transferCompleted(int num)
+{
+  // Changes the status of a download to 'completed' and moves the file
+  // to the completed directory. downloadFinished has done the counting
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  download->status = STATUS_COMPLETED;
+
+  setDownloadStatusText(num, filerActionMove(download->filename_riscos) ?
+                             "Completed" : "Completed, but not moved");
+}
+
+static void downloadCheckFailed(int num)
+{
+  // Keep it, as most of it may be good, but not where the next attempt would
+  // take it for the start of the file
+
+  char            bad[1024];
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  snprintf(bad, sizeof(bad), "%s-bad", download->pathname);
+
+  // If there is one already, or the name is too long, then it has to go.
+  // OS_FSControl 25 is rename, and OS_File 6 is delete
+
+  if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, download->pathname,
+          bad) != NULL)
+    SWI(2, 0, SWI_OS_File | XOS_Bit, 6, download->pathname);
+
+  download->status = STATUS_STOPPED;
+  setDownloadStatusText(num, "Wrong contents");
+
+  debug(DEBUG_TRANSFER, DEBUG_WARNING, "Hash is wrong: %s\n",
+        download->filename);
+}
+
+void downloadCheckPoll(void)
+{
+  // Called by each poll. Compares one finished download with its hash, for a
+  // short time so that the desktop keeps working
+
+  static unsigned char buf[65536];
+  static SHA1_CTX      context;
+  unsigned char        digest[20];
+  char                 hash[WIRE_SHA1], text[32];
+  int                  i, num = -1, length, percent, start;
+  struct download      *download;
+
+  // Continue with the one that is open, or start the first
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    download = &ref->gnet.download[i];
+
+    if (download->status == STATUS_CHECKING &&
+        (num == -1 || download->file != 0))
+      num = i;
+  }
+
+  if (num == -1)
+    return;
+
+  download = &ref->gnet.download[num];
+
+  if (download->file == 0)
+  {
+    download->file    = bigOpen(download->pathname, BIG_READ);
+    download->checked = 0;
+    SHA1Init(&context);
+
+    if (download->file == 0)
+    {
+      downloadCloseConnection(num, "Could not open file", FALSE);
+      return;
+    }
+  }
+
+  percent = download->checked * 100.0 / download->size;
+  start   = Time_Monotonic();
+
+  do
+  {
+    length = bigRead(download->file, buf, sizeof(buf), download->checked);
+
+    if (length < 0)
+    {
+      downloadCloseConnection(num, "Could not read file", FALSE);
+      return;
+    }
+
+    SHA1Update(&context, buf, length);
+    download->checked += length;
+  }
+  while (length == sizeof(buf) && Time_Monotonic() - start < 4);
+
+  if (length == sizeof(buf))
+  {
+    i = download->checked * 100.0 / download->size;
+
+    if (i != percent)
+    {
+      sprintf(text, "Checking... %d%%", i);
+      setDownloadStatusText(num, text);
+    }
+
+    return;
+  }
+
+  bigClose(download->file);
+  download->file = 0;
+
+  SHA1Final(digest, &context);
+  wireSha1Text(digest, hash);
+
+  if (strcmp(hash, download->sha1) == 0)
+    transferCompleted(num);
+  else
+    downloadCheckFailed(num);
+}
+
+void downloadDecodeBinary(int num, char *buf, int length)
+{
+  unsigned int    skip;
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  // The start of the file, if we have it but were sent it anyway
+
+  skip = download->skip < length ? download->skip : length;
+  download->skip -= skip;
+  buf    += skip;
+  length -= skip;
+
+  if (length == 0)
+    return;
+
+  // Ignore anything beyond the end of the file
+
+  if (length > download->size - download->received)
+    length = download->size - download->received;
+
+  if (!bigWrite(download->file, buf, length, download->received))
+  {
+    debug(DEBUG_TRANSFER, DEBUG_WARNING,
+          "Could not write data to file (disc full?)\n");
+    downloadCloseConnection(num, "Disc full/File error", TRUE);
+    return;
+  }
+
+  download->received += length;
+  transferProgress(num, ICON_DOWNLOADS, download->received, download->size);
+
+  // Simply closing the connection will make it recognise that it is complete
+
+  if (download->received == download->size)
+    downloadCloseConnection(num, "Completed", FALSE);
+}
+
+// Filetypes that run something when opened. A download is never given one of
+// these, as its name came from a stranger: Command, Obey, TaskObey, TaskExec,
+// Desktop, BASIC, BASICTxt, Absolute, Utility, Module, Config, ELF, Perl,
+// Python, Lua, PHP
+
+static const short runnable[] = {0xFFE, 0xFEB, 0xFD7, 0xFD6, 0xFEA, 0xFFB,
+                                 0xFD1, 0xFF8, 0xFFC, 0xFFA, 0xFF2, 0xE1F,
+                                 0x102, 0xA73, 0x18C, 0x18A, 0};
+
+void setFileType(int num)
+{
+  // Sets the filetype based on the extension
+
+  char            *finaldot;
+  int             filetype, i;
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+  finaldot = strrchr(download->filename, '.');
+
+  // We want to ignore MimeMap errors, so forget about the E(...) bit
+
+  if (finaldot == NULL ||
+      SWI(3, 4, MimeMap_Translate | XOS_Bit, 3, finaldot + 1, 0, NULL,
+          NULL, NULL, &filetype) != NULL)
+  {
+    // No MIMEMap entry was found. Set the type to Data.
+
+    filetype = 0xFFD;
+  }
+
+  for (i = 0; runnable[i] != 0; i++)
+  {
+    if (filetype == runnable[i])
+      filetype = 0xFFD;
+  }
+
+  File_SetType(download->pathname, filetype);
+}
+
+void setTransferRetryTime(int num, int time)
+{
+  ref->gnet.download[num].retry = Time_Monotonic() * 10 + time;
+}
+
+void downloadCloseConnection(int num, char reason[], int enqueue)
+{
+  int             written = TRUE;
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  switch (download->status)
+  {
+    case STATUS_RESOLVING:
+    case STATUS_CONNECTING:
+    case STATUS_CONNECTED:
+      closeSocket(download->socket);
+      break;
+
+    case STATUS_COMPLETED:
+      // We don't want to change the status if completed
+      return;
+      break;
+  }
+
+  // Close the file handle
+
+  if (download->file != 0)
+  {
+    written = bigClose(download->file);
+    download->file = 0;
+    setFileType(num);
+  }
+
+  if (download->status == STATUS_CONNECTED &&
+      download->received == download->size && written)
+  {
+    // File download complete! :-)
+
+    downloadFinished(num);
+  }
+  else
+  {
+    // File transfer not complete
+
+    setDownloadStatusText(num, reason);
+
+    if (enqueue)
+    {
+      downloadFlipPosition(num);
+      setTransferRetryTime(num, ref->gnet.settings.retry_eof);
+    }
+    else
+    {
+      // Treat as a stopped download
+
+      decrementDownloads(num);
+
+      download->status = STATUS_STOPPED;
+      ref->gnet.dl_stopped++;
+    }
+  }
+
+  updateStatusIcons(DOWNLOADS);
+}
+
+void downloadConnectedSocket(int num)
+{
+  char                send[2048], *filename;
+  struct wireWriter   w;
+  struct download     *download;
+
+  download = &ref->gnet.download[num];
+
+  // Update status icons
+
+  ref->gnet.downloads++;
+  ref->gnet.dl_trying--;
+  updateStatusIcons(DOWNLOADS);
+
+  if (!downloadReady(num))
+    return;
+
+  // Send initialisation string. Asking for the hash is better, as it does
+  // not depend on the other end's idea of its index or name
+
+  wireWriterInit(&w, send, sizeof(send));
+
+  if (download->sha1[0] != 0)
+    wirePrintf(&w, "GET /uri-res/N2R?urn:sha1:%s HTTP/1.0\r\n",
+               download->sha1);
+  else
+  {
+    filename = malloc(convertFilenameURI(download->filename, NULL,
+                                         TRUE, FALSE) + 1);
+
+    if (filename == NULL)
+    {
+      downloadCloseConnection(num, "Out of memory", TRUE);
+      return;
+    }
+
+    convertFilenameURI(download->filename, filename, TRUE, TRUE);
+
+    wirePrintf(&w, "GET /get/%u/%s HTTP/1.0\r\n", download->index, filename);
+    free(filename);
+  }
+
+  wirePrintf(&w, "Host: %s:%d\r\n" \
+                 "Connection: close\r\n" \
+                 "User-Agent: CocoGnut " VERSION "\r\n",
+             download->iptext, download->port);
+
+  if (download->received > 0)
+    wirePrintf(&w, "Range: bytes=%u-\r\n", download->received);
+
+  wirePrintf(&w, "\r\n");
+
+  download->accepted = FALSE;
+  download->binary   = BINARY_INIT;
+  download->skip     = 0;
+
+  if (w.bad)
+    downloadCloseConnection(num, "Filename too long", FALSE);
+  else
+    transferSendData(num, send, w.length, ICON_DOWNLOADS, FALSE);
+}
+
+void downloadReplyReceived(int num, char *line)
+{
+  // The first line that we get back, such as HTTP/1.1 200 OK
+
+  char            text[64];
+  int             code;
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+  code     = analyseHTTPHeader(line, text, sizeof(text));
+
+  switch (code)
+  {
+    case 200:
+      // The whole file, even if we asked for only the rest of it. What we
+      // have might be the only copy, so keep it and ignore that much
+
+      download->skip     = download->received;
+      download->part     = PART_WHOLE;
+      download->accepted = TRUE;
+      break;
+
+    case 206:
+      // Part of it: downloadHeader checks that it is the part we want
+
+      download->part     = PART_UNKNOWN;
+      download->accepted = TRUE;
+      break;
+
+    default:
+      downloadCloseConnection(num, text, TRUE);
+      setTransferRetryTime(num, code == 503 ? ref->gnet.settings.retry_503
+                                            : ref->gnet.settings.retry_error);
+      return;
+  }
+
+  setDownloadStatusText(num, "Request accepted");
+}
+
+void downloadHeader(int num, const char *header, const char *data)
+{
+  unsigned int    from, total;
+  int             fields;
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  if (!download->accepted)
+    return;
+
+  if (strcasecmp(header, "Content-Range") == 0)
+  {
+    // bytes 100-199/200, though older servents have = instead of a space
+
+    fields = sscanf(data, "bytes%*c%u-%*u/%u", &from, &total);
+
+    if (fields < 1 || from != download->received)
+    {
+      downloadCloseConnection(num, "Wrong part of file", TRUE);
+      setTransferRetryTime(num, ref->gnet.settings.retry_error);
+    }
+    else if (fields == 2 && total != download->size)
+      downloadCloseConnection(num, "Different file", FALSE);
+    else
+      download->part = PART_RIGHT;
+  }
+  else if (strcasecmp(header, "Content-Length") == 0 &&
+           download->part == PART_WHOLE)
+  {
+    // When starting from the beginning, the host knows the size better than
+    // whatever told us about the file. It may not fill the disc with
+    // something much larger than what was asked for, though
+
+    total = strtoul(data, NULL, 10);
+
+    if (total > download->size)
+      downloadCloseConnection(num, "Larger than expected", FALSE);
+    else if (download->received > 0 && total != download->size)
+      downloadCloseConnection(num, "Different file", FALSE);
+    else if (total > 0)
+      download->size = total;
+  }
+  else if (strcasecmp(header, "Transfer-Encoding") == 0 ||
+           strcasecmp(header, "Content-Encoding") == 0)
+  {
+    // We asked for neither
+
+    if (!httpHasWord(data, "identity"))
+      downloadCloseConnection(num, "Unknown encoding", FALSE);
+  }
+}
+
+void downloadHeadersReceived(int num)
+{
+  // An empty line: the file follows
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  if (!download->accepted)
+  {
+    // The GIV line of a push is followed by an empty one of its own
+
+    if (!download->push)
+      downloadCloseConnection(num, "No HTTP header", TRUE);
+
+    return;
+  }
+
+  if (download->part == PART_UNKNOWN)
+  {
+    downloadCloseConnection(num, "Wrong part of file", TRUE);
+    setTransferRetryTime(num, ref->gnet.settings.retry_error);
+    return;
+  }
+
+  download->file = bigOpen(download->pathname,
+                           download->received == 0 ? BIG_CREATE : BIG_UPDATE);
+
+  if (download->file == 0)
+  {
+    downloadCloseConnection(num, "Could not open file", TRUE);
+    return;
+  }
+
+  download->binary = BINARY_YES;
+  timeoutReset(ICON_DOWNLOADS, num);
+}
+
+void clearDownload(int num)
+{
+  // Completely removes a queued or complete download
+
+  struct download *download;
+
+  download = &ref->gnet.download[num];
+
+  if (download->status == STATUS_DOINGSODALL)
+  {
+    errorReport(0, "This download is already inactive and not " \
+                         "present");
+    return;
+  }
+
+  // If the download is in progress, we wish to close the connection
+
+  switch (download->status)
+  {
+    case STATUS_RESOLVING:
+    case STATUS_CONNECTING:
+    case STATUS_CONNECTED:
+      closeSocket(download->socket);
+      break;
+  }
+
+  if (download->file != 0)
+    bigClose(download->file);
+
+  download->file = 0;
+
+  // Remove it from the relevant list
+
+  decrementDownloads(num);
+
+  if (download->queued)
+  {
+    GUIlistRemoveRow(num, ICON_DOWNLOADS + 256);
+    checkWindowHeight(ref->win.downqueue, ref->gnet.dl_queued * 40);
+  }
+  else
+  {
+    GUIlistRemoveRow(num, ICON_DOWNLOADS);
+    checkWindowHeight(ref->win.download, activeDownloads() * 40);
+  }
+
+  download->status = STATUS_DOINGSODALL;
+  updateStatusIcons(DOWNLOADS);
+
+  // Free malloc'd variables
+
+  free(download->filename);
+  free(download->localname);
+  free(download->fontname);
+  free(download->filename_riscos);
+  free(download->pathname);
+}
+
+void downloadGIVReceived(int num, char *line)
+{
+  // Called as soon as a GIV request has been received. This has the form
+  // GIV <index>:<servent ID in hexadecimal>/<filename>
+
+  char            *id;
+  struct gnet_id  servent;
+  int             i, index, found = -1;
+  struct download *download;
+  struct gnet     *slot;
+
+  slot  = &ref->gnet.array[num];
+  index = atoi(line + 4);
+  id    = strchr(line, ':');
+
+  // Compare to see if any of the download requests match this servent
+  // ID and get the first incomplete, not in progress file we find,
+  // preferably the one it mentions. Servent IDs are no secret, so only
+  // downloads that need a push may be taken over by whoever connects
+
+  if (id != NULL && hexStringToString(id + 1, &servent))
+  {
+    for (i = 0; i < MAX_DOWNLOADS; i++)
+    {
+      download = &ref->gnet.download[i];
+
+      if (download->flagPush &&
+          (download->status == STATUS_RESERVED ||
+           download->status == STATUS_PUSHSENT ||
+           download->status == STATUS_CONNECTING) &&
+          memcmp(&servent, &download->serventid, sizeof(servent)) == 0 &&
+          (found == -1 || download->index == index))
+        found = i;
+    }
+  }
+
+  if (found == -1)
+  {
+    debug(DEBUG_TRANSFER, DEBUG_WARNING,
+           "Push response not recognised. Request was:\n%s\n", line);
+
+    HTTPError(slot->socket, "400 Unrecognised GIV Request");
+    closeConnection(num, "Push unrequested");
+    return;
+  }
+
+  // Need to link Gnutellanet connection to a download connection,
+  // and update the GUI
+
+  download = &ref->gnet.download[found];
+
+  if (download->status == STATUS_CONNECTING)
+    closeSocket(download->socket);
+
+  if (download->queued)
+  {
+    downloadFlipPosition(found);
+    ref->gnet.dl_trying++;
+  }
+
+  download->status = STATUS_CONNECTED;
+  download->socket = slot->socket;
+  download->binary = BINARY_INIT;
+  download->push   = TRUE;
+
+  // Gnutellanet window
+
+  slot->type = GNET_DOWNLOAD;
+  updateTypeIcon(num);
+  updateStatusIcons(GNETS);
+
+  setStatusText(num, "Push download");
+  slot->status = STATUS_DYING;
+  timeoutReset(ICON_GNUTELLANET, num);
+  timeoutReset(ICON_DOWNLOADS,   found);
+
+  setDownloadStatusText(found, "Connected");
+  downloadConnectedSocket(found);
+}
+
+void queuePoll(void)
+{
+  int             i;
+  int             time;
+  struct download *download;
+
+  time = Time_Monotonic() * 10;
+
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    download = &ref->gnet.download[i];
+
+    if (download->status != STATUS_DOINGSODALL &&
+        download->queued == TRUE &&
+        download->retry  <= time)
+    {
+      // Service this download
+
+      downloadFlipPosition(i);
+      downloadStart(i);
+      ref->gnet.dl_trying++;
+    }
+  }
+}

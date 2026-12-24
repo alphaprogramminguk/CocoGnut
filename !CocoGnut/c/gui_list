@@ -1,0 +1,1246 @@
+// GUI Listing functions
+
+#include "cocognut.h"
+#include "gui_list.h"
+
+#include "connection_lib.h"
+#include "gui_main.h"
+#include "namefont.h"
+#include "gnet_main.h"
+#include "download.h"
+#include "upload.h"
+
+// This
+int arrayposFromIconBase(int icon, int type);
+int getFirstSearch(void);
+int getAmountSearch(void);
+
+// General List Windows
+
+void selectRow(window_handle win, int iconbase, int select, int cols)
+{
+  // Selects or deselects all the icons of a particular list row
+
+  int i;
+
+  if (select)
+  {
+    for (i = iconbase; i < iconbase + cols; i++)
+      Icon_Select(win, i);
+  }
+  else
+  {
+    for (i = iconbase; i < iconbase + cols; i++)
+      Icon_Deselect(win, i);
+  }
+}
+
+int getMaxColumns(int type)
+{
+  int max;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      max = ICONLIST_GNET;
+      break;
+
+    case ICON_SEARCH:
+      max = ICONLIST_SEARCH;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      max = ICONLIST_DOWNLOADS;
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      max = ICONLIST_UPLOADS;
+      break;
+
+    default:
+      max = 0;
+      break;
+  }
+
+  return max;
+}
+
+int getMaxRows(int type)
+{
+  int max;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      max = ref->gnet.gnetarraysize;
+      break;
+
+    case ICON_SEARCH:
+      max = ref->gnet.search[ref->gnet.selectedsearch].results;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      max = MAX_DOWNLOADS;
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      max = MAX_UPLOADS;
+      break;
+
+    default:
+      max = 0;
+      break;
+  }
+
+  return max;
+}
+
+window_handle getListWindow(int type)
+{
+  int win;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      win = ref->win.gnet;
+      break;
+
+    case ICON_SEARCH:
+      win = ref->win.search;
+      break;
+
+    case ICON_DOWNLOADS:
+      win = ref->win.download;
+      break;
+
+    case ICON_DOWNLOADS + 256:
+      win = ref->win.downqueue;
+      break;
+
+    case ICON_UPLOADS:
+      win = ref->win.upload;
+      break;
+
+    case ICON_UPLOADS + 256:
+      win = ref->win.upqueue;
+      break;
+
+    default:
+      win = 0;
+      break;
+  }
+
+  return win;
+}
+
+int guiPosition(int num, int type)
+{
+  int position;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      position = ref->gnet.array[num].position;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      position = ref->gnet.download[num].position;
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      position = ref->gnet.upload[num].position;
+      break;
+
+    default:
+      errorReport(0, "Could not locate GUI position (type not known)");
+      position = -1;
+      break;
+  }
+
+  return position;
+}
+
+int guiIcon(int num, int type)
+{
+  int icon;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      icon = ref->gnet.array[num].icon;
+      break;
+
+    case ICON_SEARCH:
+      icon = num * ICONLIST_SEARCH;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      icon = ref->gnet.download[num].icon;
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      icon = ref->gnet.upload[num].icon;
+      break;
+
+    default:
+      errorReport(0, "Could not locate GUI icon");
+      icon = -1;
+      break;
+  }
+
+  return icon;
+}
+
+void listUnselectSelectedRow(int num, int type)
+{
+  // Unselect row if it is presently selected
+
+  int current, icon, cols;
+  window_handle win;
+
+  win  = getListWindow(type);
+  icon = guiIcon(num, type);
+  cols = getMaxColumns(type);
+
+  // Unselect this row
+  selectRow(win, icon, 0, cols);
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      if (ref->gnet.array[num].selected &&
+          ref->gnet.array[num].status   != STATUS_DOINGSODALL)
+        ref->gnet.array[num].selected = 0;
+      break;
+
+    case ICON_SEARCH:
+      current = ref->gnet.selectedsearch;
+
+      if (ref->gnet.search[current].array[num].selected)
+        ref->gnet.search[current].array[num].selected = 0;
+      break;
+
+    case ICON_DOWNLOADS:
+      if (ref->gnet.download[num].selected &&
+          !ref->gnet.download[num].queued  &&
+          ref->gnet.download[num].status   != STATUS_DOINGSODALL)
+        ref->gnet.download[num].selected = 0;
+        break;
+
+    case ICON_DOWNLOADS + 256:
+      if (ref->gnet.download[num].selected &&
+          ref->gnet.download[num].queued   &&
+          ref->gnet.download[num].status   != STATUS_DOINGSODALL)
+        ref->gnet.download[num].selected = 0;
+        break;
+
+    case ICON_UPLOADS:
+      if (ref->gnet.upload[num].selected &&
+          ref->gnet.upload[num].status   != STATUS_DOINGSODALL)
+        ref->gnet.upload[num].selected = 0;
+        break;
+  }
+}
+
+void unselectList(int type)
+{
+  int  i, max;
+
+  // Find out how many rows there are
+
+  max = getMaxRows(type);
+
+  for (i = 0; i < max; i++)
+    listUnselectSelectedRow(i, type);
+}
+
+void guiListClick(event_pollblock *event, int type)
+{
+  int icon, iconbase, arraypos, max, select;
+  window_handle win;
+
+  // Called when a mouse button is pressed on any list (eg. Gnutellanet,
+  // search) window
+
+  // Unselect all previously selected connections
+
+  if (event->data.mouse.button.data.select)
+    unselectList(type);
+
+  icon     = event->data.mouse.icon;
+
+  win = getListWindow(type);
+  max = getMaxColumns(type);
+
+  iconbase = icon - icon % max;
+  arraypos = arrayposFromIconBase(iconbase, type);
+
+  if (arraypos == -1)
+  {
+    errorReport(0, "List icon not found, %d", iconbase);
+    return;
+  }
+
+  // Select all icons for this connection
+
+  // Choose whether we have to do something special for an adjust click
+
+  if (event->data.mouse.button.data.adjust)
+  {
+    select = 1;
+
+    switch (type)
+    {
+      case ICON_GNUTELLANET:
+        if (ref->gnet.array[arraypos].selected)
+          select = 0;
+        break;
+
+      case ICON_SEARCH:
+        if (ref->gnet.search[ref->gnet.selectedsearch].
+            array[arraypos].selected)
+          select = 0;
+        break;
+
+      case ICON_DOWNLOADS:
+      case ICON_DOWNLOADS + 256:
+        if (ref->gnet.download[arraypos].selected)
+          select = 0;
+        break;
+
+      case ICON_UPLOADS:
+      case ICON_UPLOADS + 256:
+        if (ref->gnet.upload[arraypos].selected)
+          select = 0;
+        break;
+    }
+  }
+  else
+    select = 1;
+
+  selectRow(win, iconbase, select, max);
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      ref->gnet.array[arraypos].selected = select;
+      break;
+
+    case ICON_SEARCH:
+      ref->gnet.search[ref->gnet.selectedsearch].array[arraypos].selected =
+        select;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      ref->gnet.download[arraypos].selected = select;
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      ref->gnet.upload[arraypos].selected = select;
+      break;
+  }
+}
+
+int arrayposFromIconBase(int icon, int type)
+{
+  // Returns the position of an item in an array, given the icon number
+
+  int arraypos;
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      arraypos = connectionFromIconBase(icon);
+      break;
+
+    case ICON_SEARCH:
+      arraypos = getFirstSearch() + (icon / ICONLIST_SEARCH);
+      break;
+
+    case ICON_DOWNLOADS:
+      arraypos = downloadFromIconBase(icon, FALSE);
+      break;
+
+    case ICON_DOWNLOADS + 256:
+      arraypos = downloadFromIconBase(icon, TRUE);
+      break;
+
+    case ICON_UPLOADS:
+      arraypos = uploadFromIconBase(icon, FALSE);
+      break;
+
+    case ICON_UPLOADS + 256:
+      arraypos = uploadFromIconBase(icon, TRUE);
+      break;
+
+    default:
+      arraypos = -1;
+  }
+
+  return arraypos;
+}
+
+int guiListIsSelected(int type)
+{
+  int i, found = 0, max, searchnum;
+
+  max       = getMaxRows(type);
+  searchnum = ref->gnet.selectedsearch;
+
+  for (i = 0; i < max; i++)
+  {
+    switch (type)
+    {
+      case ICON_GNUTELLANET:
+        if (ref->gnet.array[i].selected &&
+            ref->gnet.array[i].status != STATUS_DOINGSODALL)
+          found = 1;
+        break;
+
+      case ICON_SEARCH:
+        if (ref->gnet.search[searchnum].array[i].selected)
+          found = 1;
+        break;
+
+      case ICON_DOWNLOADS:
+        if (ref->gnet.download[i].selected &&
+            ref->gnet.download[i].status   != STATUS_DOINGSODALL &&
+            !ref->gnet.download[i].queued)
+          found = 1;
+        break;
+
+      case ICON_DOWNLOADS + 256:
+        if (ref->gnet.download[i].selected &&
+            ref->gnet.download[i].status   != STATUS_DOINGSODALL &&
+            ref->gnet.download[i].queued)
+          found = 1;
+        break;
+
+      case ICON_UPLOADS:
+        if (ref->gnet.upload[i].selected &&
+            ref->gnet.upload[i].status   != STATUS_DOINGSODALL &&
+            !ref->gnet.upload[i].queued)
+          found = 1;
+        break;
+
+      case ICON_UPLOADS + 256:
+        if (ref->gnet.upload[i].selected &&
+            ref->gnet.upload[i].status   != STATUS_DOINGSODALL &&
+            ref->gnet.upload[i].queued)
+          found = 1;
+        break;
+    }
+  }
+
+  return found;
+}
+
+void guiListMenu(int icon, int type)
+{
+  // Called when menu is pressed over a list item. If there are presently
+  // no items selected in the list, we will select the item that the mouse
+  // is presently over
+
+  int searchnum, arraypos;
+
+  // If there was no icon underneath the pointer, disregard this function
+
+  if (icon == -1)
+    return;
+
+  searchnum = ref->gnet.selectedsearch;
+
+  if (!guiListIsSelected(type))
+  {
+    // Select this icon
+
+    icon = icon - icon % getMaxColumns(type);
+
+    selectRow(getListWindow(type), icon, 1,
+              getMaxColumns(type));
+
+    arraypos = arrayposFromIconBase(icon, type);
+
+    if (arraypos == -1)
+    {
+      errorReport(0, "Could not locate array position");
+      return;
+    }
+
+    switch (type)
+    {
+      case ICON_GNUTELLANET:
+        ref->gnet.array[arraypos].selected = 1;
+        break;
+
+      case ICON_SEARCH:
+        ref->gnet.search[searchnum].array[arraypos].selected = 1;
+        break;
+
+      case ICON_DOWNLOADS:
+      case ICON_DOWNLOADS + 256:
+        ref->gnet.download[arraypos].selected = 1;
+        break;
+
+      case ICON_UPLOADS:
+      case ICON_UPLOADS + 256:
+        ref->gnet.upload[arraypos].selected = 1;
+        break;
+    }
+  }
+}
+
+void listRepositionIcon(window_handle win, int icon, int minx,
+                        int maxx, int position)
+{
+  SWI(6, 0, SWI_Wimp_ResizeIcon, win, icon,
+      minx, -40 * (position + 1),
+      maxx, -40 * position);
+}
+
+int listTitleXpos(int type, int number)
+{
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      switch (number)
+      {
+        case 0:return 0;   break;
+        case 1:return 262; break;
+        case 2:return 352; break;
+        case 3:return 650; break;
+        case 4:return 972; break;
+      }
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      switch (number)
+      {
+        case 0:return 0;   break;
+        case 1:return 356; break;
+        case 2:return 472; break;
+        case 3:return 722; break;
+        case 4:return 972; break;
+      }
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      switch (number)
+      {
+        case 0:return 0;   break;
+        case 1:return 356; break;
+        case 2:return 472; break;
+        case 3:return 722; break;
+        case 4:return 972; break;
+      }
+  }
+
+  return -1;
+}
+
+void GUIlistRemoveRow(int thisarraypos, int type)
+{
+  // Removes a connection. This function alters all the gnet structs where
+  // icon and position are used (in a user interface), and then calls
+  // removeConnection(...) to update the array properly
+
+  int i, iconbase, thisposition, newpos, enterloop, selected;
+  int icon, columns, rows;
+
+  window_handle win;
+
+  win      = getListWindow(type);
+  rows     = getMaxRows(type);
+  columns  = getMaxColumns(type);
+
+  // 1. Find relevant variables for this connection number
+  //
+  // selected is the icon number, thisposition is position in list
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      selected = ref->gnet.array[thisarraypos].icon / columns;
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      selected = ref->gnet.download[thisarraypos].icon / columns;
+      break;
+
+    case ICON_UPLOADS:
+      selected = ref->gnet.upload[thisarraypos].icon / columns;
+      break;
+
+    default:
+      errorReport(0, "Unknown row removal type");
+      return;
+      break;
+  }
+
+  iconbase     = selected * columns;
+  thisposition = guiPosition(thisarraypos, type);
+
+  if (thisarraypos == -1 || thisposition == -1)
+  {
+    errorReport(0, "Could not locate internal GUI icon (%d,%d,%d)" \
+                      ". Sorry!", type, thisarraypos, thisposition);
+    return;
+  }
+
+  // 2. Delete the icons
+
+  if ((ref->win.viewing == type) ||
+      (ref->win.viewing == ICON_DOWNLOADS && type == ICON_DOWNLOADS + 256))
+  {
+    for (i = 0; i < columns; i++)
+      Wimp_DeleteIcon(win, iconbase + i);
+
+    // 3. Redraw the position of the icon that was deleted
+
+    // Wimp_ForceRedraw
+
+    E(SWI(5, 0, 0x400D1, win, 0, -40 * (thisposition + 1),
+          972, -40 * thisposition));
+  }
+
+  // 4. Shift all positions up one (struct and WIMP)
+
+  for (i = 0; i < rows; i++)
+  {
+    enterloop = 0;
+
+    switch (type)
+    {
+      case ICON_GNUTELLANET:
+        if (ref->gnet.array[i].status  != STATUS_DOINGSODALL &&
+            ref->gnet.array[i].position > thisposition)
+          enterloop = 1;
+        break;
+
+      case ICON_DOWNLOADS:
+        if (ref->gnet.download[i].status  != STATUS_DOINGSODALL &&
+            ref->gnet.download[i].position > thisposition &&
+            !ref->gnet.download[i].queued)
+          enterloop = 1;
+        break;
+
+      case ICON_DOWNLOADS + 256:
+        if (ref->gnet.download[i].status  != STATUS_DOINGSODALL &&
+            ref->gnet.download[i].position > thisposition &&
+            ref->gnet.download[i].queued)
+          enterloop = 1;
+        break;
+
+      case ICON_UPLOADS:
+        if (ref->gnet.upload[i].status  != STATUS_DOINGSODALL &&
+            ref->gnet.upload[i].position > thisposition &&
+            !ref->gnet.upload[i].queued)
+          enterloop = 1;
+        break;
+
+      case ICON_UPLOADS + 256:
+        if (ref->gnet.upload[i].status  != STATUS_DOINGSODALL &&
+            ref->gnet.upload[i].position > thisposition &&
+            ref->gnet.upload[i].queued)
+          enterloop = 1;
+        break;
+
+      default:
+        errorReport(0, "Removing this type is not supported");
+        return;
+        break;
+    }
+
+    if (enterloop)
+    {
+      newpos                      = guiPosition(i, type) - 1;
+
+      // Set the new position
+
+      switch (type)
+      {
+        case ICON_GNUTELLANET:
+          ref->gnet.array[i].position = newpos;
+          break;
+
+        case ICON_DOWNLOADS:
+        case ICON_DOWNLOADS + 256:
+          ref->gnet.download[i].position = newpos;
+          break;
+
+        case ICON_UPLOADS:
+        case ICON_UPLOADS + 256:
+          ref->gnet.upload[i].position = newpos;
+          break;
+      }
+
+      // Only alter the icons if we are presently viewing the window
+
+      if (ref->win.viewing == type ||
+         (ref->win.viewing == ICON_DOWNLOADS &&
+          type == ICON_DOWNLOADS + 256))
+      {
+        icon = guiIcon(i, type);
+
+        // Host, type, vendor then info icons
+        listRepositionIcon(win, icon + 0, 0, listTitleXpos(type, 1), newpos);
+
+        listRepositionIcon(win, icon + 1, listTitleXpos(type, 1),
+                           listTitleXpos(type, 2), newpos);
+
+        listRepositionIcon(win, icon + 2, listTitleXpos(type, 2),
+                           listTitleXpos(type, 3), newpos);
+
+        listRepositionIcon(win, icon + 3, listTitleXpos(type, 3),
+                           listTitleXpos(type, 4), newpos);
+
+        // Update space below icon
+
+        // Wimp_ForceRedraw
+
+        E(SWI(5, 0, 0x400D1, win,
+              0, -40 * (newpos + 2), 972, -40 * (newpos + 1)));
+      }
+    }
+  }
+
+  // Update the arrays
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      removeConnection(thisarraypos);
+      break;
+  }
+}
+
+// Search window
+
+void searchIconFlags(struct icon *icon, int position, char selected)
+{
+  icon->miny  = -40 * (position + 1);
+  icon->maxy  = -40 * position;
+  icon->flags = 0x0700B131 + selected * 0x200000;
+}
+
+static void useNameFont(struct icon *icon, struct icon_data_indir *indir,
+                        char *fontname)
+{
+  // An icon with a font has the handle in place of the colours, and those in
+  // the validation string (background, foreground)
+
+  if (fontname == NULL)
+    return;
+
+  indir->text       = fontname;
+  indir->validation = (icon->flags >> 24 & 15) == 7 ? "F07" : "F04";
+  indir->length     = strlen(fontname);
+  icon->flags       = (icon->flags & 0x00FFFFFF) | 0x40 | nameFont() << 24;
+}
+
+static void greyIfTooBig(struct icon *icon, struct result *result)
+{
+  // We could not download it
+
+  if (result->size > MAX_FILESIZE)
+    icon->flags -= 0x03000000;
+}
+
+int search_CreateFilenameIcon(struct result *result, int number)
+{
+  int                    icon_no;
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx = 0;
+  icon.maxx = 536;
+  searchIconFlags(&icon, number, result->selected);
+  greyIfTooBig(&icon, result);
+
+  indir.text       = result->localname;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = strlen(result->localname);
+  useNameFont(&icon, &indir, result->fontname);
+
+  icon.data.indir  = indir;
+  create.win       = ref->win.search;
+  create.icon      = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 1, 0x400C2, 0, &create, &icon_no));
+
+  return icon_no;
+}
+
+void search_CreateSizeIcon(struct result *result, int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+
+  icon.minx  = 536;
+  icon.maxx  = 652;
+  searchIconFlags(&icon, number, FALSE);
+
+  // Force a set to be not indirected
+  icon.flags = 0x0700B039 + result->selected * 0x200000;
+  greyIfTooBig(&icon, result);
+
+  shortenedStringFromInt(result->size, icon.data.text, 1);
+  // strcpy(icon.data.text, shortenedStri);
+
+  create.win  = ref->win.search;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void search_CreateHostIcon(struct result *result, int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 652;
+  icon.maxx  = 902;
+  searchIconFlags(&icon, number, result->selected);
+
+  indir.text       = result->iptext;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 16;
+
+  icon.data.indir  = indir;
+
+  create.win  = ref->win.search;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void search_CreateInfoIcon(struct result *result,
+                           int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 902;
+  icon.maxx  = 972;
+  searchIconFlags(&icon, number, result->selected);
+
+  indir.text       = result->info;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 3;
+
+  icon.data.indir  = indir;
+
+  create.win  = ref->win.search;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+int createSearchLine(struct result *result, int number)
+{
+  int icon;
+
+  icon = search_CreateFilenameIcon(result, number);
+  search_CreateSizeIcon(result, number);
+  search_CreateHostIcon(result, number);
+  search_CreateInfoIcon(result, number);
+
+  return icon;
+}
+
+void createSearchLineRedraw(struct result *result, int number)
+{
+  int icon, i;
+
+  icon = createSearchLine(result, number);
+
+  for (i = icon; i < icon + ICONLIST_SEARCH; i++)
+    Wimp_SetIconState(ref->win.search, i, 0, 0);
+}
+
+int getFirstSearch(void)
+{
+  // Returns the array position of the first search to be displayed in
+  // the search window
+
+  int firstSearch, selectedSearch;
+
+  selectedSearch = ref->gnet.selectedsearch;
+  firstSearch    = (- ref->gnet.search[selectedSearch].windowpos) / 40;
+
+  if (firstSearch < 0)
+    firstSearch = 0;
+
+  return firstSearch;
+}
+
+int getAmountSearch(void)
+{
+  int                amount;
+  convert_block coords;
+
+  Window_GetCoords(ref->win.search, &coords);
+
+  amount      = ((coords.screenrect.max.y - coords.screenrect.min.y) / 40)
+              + 2;
+
+  return amount;
+}
+
+void redrawSearch(int searchnum)
+{
+  char          *text, tempstring[32];
+  int           i, results, firstSearch, amount, selectedSearch, icons = 0;
+  struct search *search;
+
+  // If we're not looking at the search window or there are no searches,
+  // return.
+
+  if (ref->win.viewing   != ICON_SEARCH)
+    return;
+
+  if (ref->gnet.searches == 0)
+  {
+    // There are no searches. Set the icon text to (None) and resize
+    // the window.
+
+    Icon_SetText(ref->win.main, ICON_SEARCH_CURTEXT, "(None)");
+    checkWindowHeight(ref->win.search, 0);
+    return;
+  }
+
+  search  = &ref->gnet.search[searchnum];
+  results = search->results;
+
+  // New code which only redraws the visible part of the window
+
+  selectedSearch = ref->gnet.selectedsearch;
+
+  if (selectedSearch == searchnum)
+  {
+    firstSearch = getFirstSearch();
+    amount      = getAmountSearch();
+
+    if (firstSearch == 0)
+    {
+      // Only when the search window is at the top, which could mean
+      // that there aren't enough search results to display them all
+
+      if (amount > search->results)
+        amount = search->results;
+    }
+    else
+    {
+      // Case for the lowest scroll position (might try and draw beyond
+      // the last search result)
+
+      if (firstSearch + amount > search->results)
+        amount = search->results - firstSearch;
+    }
+
+    for (i = firstSearch; i < firstSearch + amount; i++)
+    {
+      createSearchLine(&search->array[i], i);
+      icons++;
+    }
+  }
+
+  ref->gnet.searchicons = icons;
+
+  // Update text at bottom of window
+
+  text = search->searchtext;
+
+  if (strlen(text) > 30)
+  {
+    strncpy(tempstring, text, 30);
+    tempstring[30] = 'Œ';
+    tempstring[31] = 0;
+  }
+  else
+    strcpy(tempstring, text);
+
+  Icon_SetText(ref->win.main, ICON_SEARCH_CURTEXT, tempstring);
+
+  checkWindowHeight(ref->win.search, search->results * 40);
+}
+
+
+
+// Transfer (download and upload) functions
+
+int transfer_CreateFilenameIcon(int selected, char *filename, char *fontname,
+                                window_handle win, int number,
+                                int unknown)
+{
+  int                    icon_no;
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx = 0;
+  icon.maxx = 356;
+  searchIconFlags(&icon, number, selected);
+
+  indir.text       = filename;
+  indir.validation = ref->gnet.null_valid;
+
+  // If the filename is <Unknown>, this name could change, so we reserve
+  // 255 characters for it
+
+  if (unknown)
+    indir.length = 255;
+  else
+    indir.length     = strlen(filename);
+
+  useNameFont(&icon, &indir, fontname);
+
+  icon.data.indir  = indir;
+  create.win       = win;
+  create.icon      = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 1, 0x400C2, 0, &create, &icon_no));
+
+  return icon_no;
+}
+
+void transfer_CreateSizeIcon(int selected, unsigned int size,
+                             window_handle win, int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+
+  icon.minx  = 356;
+  icon.maxx  = 472;
+  searchIconFlags(&icon, number, FALSE);
+
+  // Force a set to be not indirected
+  icon.flags = 0x0700B039 + selected * 0x200000;
+
+  shortenedStringFromInt(size, icon.data.text, 1);
+
+  create.win  = win;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void transfer_CreateHostIcon(int selected,
+                             char *host,
+                             window_handle win, int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 472;
+  icon.maxx  = 722;
+  searchIconFlags(&icon, number, selected);
+
+  indir.text       = host;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 16;
+
+  icon.data.indir  = indir;
+
+  create.win  = win;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+void transfer_CreateInfoIcon(int selected, char *info,
+                             window_handle win, int number)
+{
+  struct icon            icon;
+  struct iconcreate      create;
+  struct icon_data_indir indir;
+
+  icon.minx  = 722;
+  icon.maxx  = 972;
+  searchIconFlags(&icon, number, selected);
+
+  indir.text       = info;
+  indir.validation = ref->gnet.null_valid;
+  indir.length     = 64;
+
+  icon.data.indir  = indir;
+
+  create.win  = win;
+  create.icon = icon;
+
+  // Wimp_CreateIcon
+
+  E(SWI(2, 0, 0x400C2, 0, &create));
+}
+
+int recreateTransferLine(int thisarraypos, int type)
+{
+  // Removes the previous upload line and recreates it in the same place
+  // (used for updating information, e.g. file sizes)
+
+  int columns, iconbase, selected, win, i;
+
+  // Figure out which cells to delete
+
+  columns  = getMaxColumns(type);
+  win      = getListWindow(type);
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      selected = ref->gnet.download[thisarraypos].icon / columns;
+      break;
+
+    case ICON_UPLOADS:
+      selected = ref->gnet.upload[thisarraypos].icon / columns;
+      break;
+
+    default:
+      errorReport(0, "Unknown row removal type (recreateUploadLine)");
+      return -1;
+      break;
+  }
+
+  iconbase     = selected * columns;
+
+  // Actually remove the cells
+
+  for (i = 0; i < columns; i++)
+    Wimp_DeleteIcon(win, iconbase + i);
+
+  switch (type)
+  {
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      return createDownloadLine(&ref->gnet.download[thisarraypos],
+                                ref->gnet.download[thisarraypos].position);
+      break;
+
+    case ICON_UPLOADS:
+      return createUploadLine(&ref->gnet.upload[thisarraypos],
+                              ref->gnet.upload[thisarraypos].position);
+      break;
+  }
+
+  // WTF?!
+  return -1;
+}
+
+// Downloading
+
+int createDownloadLine(struct download *download, int number)
+{
+  int icon, i, selected;
+  window_handle win;
+
+  selected = download->selected;
+
+  if (download->queued == 0)
+    win    = ref->win.download;
+  else
+    win    = ref->win.downqueue;
+
+  icon = transfer_CreateFilenameIcon(selected, download->localname,
+                                     download->fontname,
+                                     win, number, FALSE);
+  transfer_CreateSizeIcon(selected, download->size,   win, number);
+  transfer_CreateHostIcon(selected, download->iptext, win, number);
+  transfer_CreateInfoIcon(selected, download->info,   win, number);
+
+  download->position = number;
+
+  for (i = icon; i < icon + ICONLIST_DOWNLOADS; i++)
+    Wimp_SetIconState(win, i, 0, 0);
+
+  if (ref->win.viewing == ICON_DOWNLOADS)
+    checkWindowHeight(win, 40 * (number + 1));
+
+  return icon;
+}
+
+// Uploading
+
+int createUploadLine(struct upload *upload, int number)
+{
+  int                icon, i, selected;
+  window_handle win;
+  struct file        *file;
+
+  selected = upload->selected;
+  file     = upload->file;
+
+  // We don't, at present, support queuing
+
+  //if (upload->queued == 0)
+    win    = ref->win.upload;
+  //else
+  //  win    = ref->win.upqueue;
+
+  if (upload->status == STATUS_DOINGSODALL)
+  {
+    debug(DEBUG_GUI, DEBUG_ERROR, "Attempted to display invalid " \
+          "upload line (%d)\n", number);
+    return 0;
+  }
+
+  if (file == NULL)
+  {
+    icon = transfer_CreateFilenameIcon(selected, "<Unknown>", NULL, win, number,
+                                       TRUE);
+    transfer_CreateSizeIcon(selected, 0, win, number);
+  }
+  else
+  {
+    icon = transfer_CreateFilenameIcon(selected, file->filename, NULL,
+                                       win, number, FALSE);
+    //transfer_CreateSizeIcon(selected, upload->rangeTo - upload->rangeFrom,
+    //                        win, number);
+    transfer_CreateSizeIcon(selected, file->size, win, number);
+  }
+
+  transfer_CreateHostIcon(selected, upload->iptext, win, number);
+  transfer_CreateInfoIcon(selected, upload->info,   win, number);
+
+  upload->position = number;
+
+  for (i = icon; i < icon + ICONLIST_UPLOADS; i++)
+    Wimp_SetIconState(win, i, 0, 0);
+
+  if (ref->win.viewing == ICON_UPLOADS)
+    checkWindowHeight(win, 40 * (number + 1));
+
+  return icon;
+}
+

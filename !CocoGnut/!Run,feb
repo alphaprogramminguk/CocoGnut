@@ -1,0 +1,30 @@
+Run <Obey$Dir>.!Boot
+
+| Operating system modules
+
+RMEnsure UtilityModule  3.50 Error CocoGnut requires RISC OS 3.50 or later
+RMEnsure FilerSWIs      0.03 Error FilerSWIs 0.03 or later is required
+
+| Modules in System
+
+RMEnsure SharedUnixLibrary 1.06 RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.06 Error Sorry, you need SharedUnixLibrary 1.02 or above
+
+RMEnsure CryptRandom 0.12 RMLoad System:Modules.CryptRand
+RMEnsure CryptRandom 0.12 Error Sorry, you need CryptRandom 0.12 or above
+
+RMEnsure UtilityModule  3.70 RMEnsure CallASWI 0.02 RMLoad System:Modules.CallASWI
+RMEnsure UtilityModule  3.70 RMEnsure CallASWI 0.02 Error You need CallASWI 0.02 or later
+
+RMEnsure MimeMap        0.10 RMLoad System:Modules.Network.MimeMap
+RMEnsure MimeMap	0.10 Error Sorry, you need MimeMap 0.10 or above
+
+| Advanced options: Don't alter these unless asked
+
+Set CocoGnut$DebugLevel 170
+|Set CocoGnut$DebugLevel 0
+Set CocoGnut$DebugFlags 65535
+Set CocoGnut$DebugReport 50
+
+Wimpslot -min 10240k -max 10240k
+Run <CocoGnut$Dir>.!RunImage ><CocoGnut$Dir>.stdout 2><CocoGnut$Dir>.stderr

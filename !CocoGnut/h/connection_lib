@@ -1,0 +1,32 @@
+extern void randomBytes(void *value, int length);
+extern int randomInt(int maximum);
+extern void copyText(char *out, int size, const char *in);
+extern void shortenedStringFromInt(double input, char *output, char shifting);
+extern char hexCharToHex(char in);
+extern int convertFilenameURI(char input[], char *output, int toURI,
+                              int write);
+extern int hexStringToString(const char *in, void *out);
+extern void stringToHexString(const void *in, char *out);
+extern void toLower(char *in, char *out);
+extern int findSocket(int socket);
+extern void removeSocket(int socket);
+extern void insertSocket(int socket);
+extern void closeSocket(int socket);
+extern int socketConnectToAddr(int ip, int port);
+extern int socketConnectToHost(char hostname[], int port);
+extern int socketSendData(int socket, void *start, int length);
+extern int socketOurAddress(int socket);
+extern void socketTheirAddress(int socket, int *ip, int *port);
+extern int socketReadData(int socket, void *buf, int bufSize);
+extern int socketReadLine(int socket, void *buf, int bufSize,
+                           char eol, int *bufStatus, int *length);
+extern char *socketDecodeState(int status);
+extern int socketClosed(int socket);
+extern int socketCheckState(int socket);
+extern int socketAccept(int socket);
+extern int socketListen(int port);
+extern char *socketGetError(void);
+extern void confirmSocketsClosed(void);
+extern int activeGnet(int num);
+
+#define max(a, b) ((a) > (b) ? (a) : (b))

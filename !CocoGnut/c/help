@@ -1,0 +1,308 @@
+// MessageTrans and Interactive Help functions
+
+#include <stdarg.h>
+#include "cocognut.h"
+#include "help.h"
+#include "gnet_main.h"
+
+#include "gui_list.h"
+
+void helpReply(event_pollblock *request, const char *string, ...)
+{
+  va_list       va;
+  message_block block;
+
+  block.header.size    = 256;
+  block.header.sender  = event_taskhandle;
+  block.header.myref   = 0;
+  block.header.yourref = request->data.message.header.myref;
+  block.header.action  = 0x503;
+
+  va_start(va, string);
+  vsnprintf(&block.data.bytes[0], 225, string, va);
+  va_end(va);
+
+  Wimp_SendMessage(event_USERMESSAGERECORDED, &block, 0, 0);
+}
+
+void helpRequestList(event_pollblock *event, int type)
+{
+  int         iconbase;
+  int         arraypos;
+  int         selectedsearch;
+  mouse_block *pos;
+
+  pos = &event->data.message.data.helprequest.where;
+
+  // Get the base icon
+
+  iconbase = pos->icon - pos->icon % getMaxColumns(type);
+  arraypos = arrayposFromIconBase(iconbase, type);
+
+  switch (type)
+  {
+    case ICON_GNUTELLANET:
+      // Gnutellanet window
+
+      helpReply(event, "Host: %s|MVendor: %s|MStatus: %s",
+                ref->gnet.array[arraypos].iptext,
+                ref->gnet.array[arraypos].vendor,
+                ref->gnet.array[arraypos].statustext);
+      break;
+
+    case ICON_SEARCH:
+      // Search window
+
+      selectedsearch = ref->gnet.selectedsearch;
+
+      helpReply(event, "Filename: %s|MSize: %lld bytes|MHost: %s|MInfo: %s",
+                ref->gnet.search[selectedsearch].array[arraypos].localname,
+                ref->gnet.search[selectedsearch].array[arraypos].size,
+                ref->gnet.search[selectedsearch].array[arraypos].iptext,
+                ref->gnet.search[selectedsearch].array[arraypos].info);
+      break;
+
+    case ICON_UPLOADS:
+    case ICON_UPLOADS + 256:
+      // Uploads window
+
+      helpReply(event, "Filename: %s|MSize: %d bytes|MHost: %s|MStatus: %s",
+                ref->gnet.upload[arraypos].file->filename,
+                ref->gnet.upload[arraypos].file->size,
+                ref->gnet.upload[arraypos].iptext,
+                ref->gnet.upload[arraypos].info);
+      break;
+
+    case ICON_DOWNLOADS:
+    case ICON_DOWNLOADS + 256:
+      // Downloads window
+
+      helpReply(event, "Filename: %s|MSize: %d bytes|MHost: %s|MStatus: %s",
+                ref->gnet.download[arraypos].localname,
+                ref->gnet.download[arraypos].size,
+                ref->gnet.download[arraypos].iptext,
+                ref->gnet.download[arraypos].info);
+      break;
+  }
+}
+
+void helpRequest(event_pollblock *event)
+{
+  // Received a request from an interactive help application (e.g. !Help)
+
+  mouse_block *pos;
+
+  pos = &event->data.message.data.helprequest.where;
+
+  if (pos->window == ref->win.main)
+  {
+    // Main pane window
+
+    switch (pos->icon)
+    {
+      case ICON_GNUTELLANET: // Gnutellanet icon
+        helpReply(event, "View the Gnutellanet connections");
+        break;
+
+      case ICON_UPLOADS: // Uploads icon
+        helpReply(event, "View the current uploads");
+        break;
+
+      case ICON_DOWNLOADS:
+        helpReply(event, "View the current downloads");
+        break;
+
+      case ICON_SEARCH:
+        helpReply(event, "View the searching window");
+        break;
+
+      case ICON_MONITOR:
+        helpReply(event, "View all queries passing through this " \
+                  "Gnutella node");
+        break;
+
+      case ICON_STATISTICS:
+        helpReply(event, "View some statistics of this Gnutella node");
+        break;
+
+      case 17:
+      case 18:
+      case 19:
+      case 20: // CocoGnut information icon
+        helpReply(event, "This is CocoGnut by Marc Warne|M" \
+                  "© 2004 Alpha Programming");
+        break;
+
+      case ICON_GNUTELLA: // Status icon - Gnutellanet
+        switch (clientMode())
+        {
+          case LEAF:
+            helpReply(event, "CocoGnut is in 'leaf' mode.|M" \
+                      "Icon is grey: No connections are being established|M"\
+                      "Icon is flashing: Connections are in progress|M" \
+                      "Icon is green: CocoGnut is ready");
+            break;
+
+          case LEGACY:
+            helpReply(event, "CocoGnut is in 'legacy' mode. This mode is " \
+                      "not recommended and should be changed in the "
+                      "configuration.");
+            break;
+        }
+        break;
+
+      case ICON_CONNECTION: // Status icon - Connection
+        helpReply(event, "Connection status:|M" \
+                  "Icon is red: No connections are being established|M" \
+                  "Icon is yellow: You are firewalled|M" \
+                  "Icon is flashing yellow: Firewalled status is being " \
+                  "checked|MIcon is green: You are not firewalled");
+        break;
+
+      case ICON_SHARE: // Status icon - Share
+        helpReply(event, "Sharing status:|M" \
+                  "Icon is red: You are not sharing any files|M" \
+                  "Icon is flashing yellow: Files are being hashed|M" \
+                  "Icon is green: All files have been hashed");
+        break;
+
+      case ICON_STATUS_DOWNLOADS:
+      #ifdef ENABLE_PRO
+        case ICON_STATUS_DOWNLOADS_ICON: // Status icon - downloads
+      #endif
+        helpReply(event, "Number of downloads in progress");
+        break;
+
+      case ICON_STATUS_UPLOADS:
+      #ifdef ENABLE_PRO
+        case ICON_STATUS_UPLOADS_ICON: // Status icon - uploads
+      #endif
+        helpReply(event, "Number of uploads in progress");
+        break;
+
+      case ICON_STATUS: // Main status icon
+        helpReply(event, "Information on what's happening in CocoGnut");
+        break;
+
+      case ICON_MONITOR_ENABLED: // Monitor - enabled
+        helpReply(event, "Click to enable or disable displaying results " \
+                  "from queries in this window");
+        break;
+
+      case ICON_MONITOR_NUMLABEL:
+      case ICON_MONITOR_NUMWRITE: // Monitor - number of results to show
+        helpReply(event, "Set the number of results from queries to " \
+                  "display in this window. Press RETURN for this to " \
+                  "take effect");
+        break;
+
+      case ICON_GNET_ULTRA_LABEL:
+      case ICON_GNET_ULTRA_WRITE:
+      case ICON_GNET_ULTRA_UP:
+      case ICON_GNET_ULTRA_DOWN:
+        helpReply(event, "Set the number of Ultrapeers to connect to. " \
+                  "The recommended number is 3 and you cannot connect " \
+                  "to more than 4 simultaneously");
+        break;
+
+      case ICON_SEARCH_CURTEXT:
+      case ICON_SEARCH_MENU:
+        helpReply(event, "Click the menu icon to show a list of active " \
+                  "searches. Select one to display it.");
+        break;
+
+      case ICON_SEARCH_NEWWRITE:
+      case ICON_SEARCH_NEWLABEL:
+        helpReply(event, "Enter a new search in the text box and press " \
+                  "RETURN to activate it");
+        break;
+    }
+  }
+
+  else
+  if (pos->window == ref->win.gnet && ref->win.viewing == ICON_GNUTELLANET)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Gnutellanet help
+    }
+    else
+      helpRequestList(event, ICON_GNUTELLANET);
+  }
+
+  else
+  if (pos->window == ref->win.search && ref->win.viewing == ICON_SEARCH)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Search help
+    }
+    else
+      helpRequestList(event, ICON_SEARCH);
+  }
+
+  else
+  if (pos->window == ref->win.upqueue && ref->win.viewing == ICON_UPLOADS)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Uploads help
+    }
+    else
+      helpRequestList(event, ICON_UPLOADS + 256);
+  }
+
+  else
+  if (pos->window == ref->win.upload && ref->win.viewing == ICON_UPLOADS)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Uploads help
+    }
+    else
+      helpRequestList(event, ICON_UPLOADS);
+  }
+
+  else
+  if (pos->window== ref->win.download && ref->win.viewing == ICON_DOWNLOADS)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Downloads help
+    }
+    else
+      helpRequestList(event, ICON_DOWNLOADS);
+  }
+
+  else
+  if (pos->window == ref->win.downqueue &&
+      ref->win.viewing == ICON_DOWNLOADS)
+  {
+    if (pos->icon == -1)
+    {
+      // Display Uploads help
+    }
+    else
+      helpRequestList(event, ICON_DOWNLOADS + 256);
+  }
+
+  else
+  if (pos->window == ref->win.stats &&
+      ref->win.viewing == ICON_STATISTICS)
+  {
+    // Display Statistics help
+
+    switch (pos->icon)
+    {
+      case ICON_STATS_RENTRIES:
+      case ICON_STATS_RSIZE:
+      case ICON_STATS_RESTIMATION:
+      case ICON_STATS_FENTRIES:
+      case ICON_STATS_FSIZE:
+      case ICON_STATS_FLASTED:
+        helpReply(event, "This information concerns keeping track of " \
+                  "Gnutellanet messages and routing them correctly");
+        break;
+    }
+  }
+}

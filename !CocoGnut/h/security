@@ -1,0 +1,7 @@
+extern int checkDupAndInsert(const struct gnet_id *id, int type, int ip,
+                             int port);
+extern void coreSetRoute(const struct gnet_id *id, int type, int ip,
+                         int port);
+extern int coreGetRoute(const struct gnet_id *id, int type, int *ip,
+                        int *port);
+extern void gnetMessageNotNegotiated(int messageType, int connection);

@@ -1,0 +1,257 @@
+// CocoGnut statistics functions
+
+#include "cocognut.h"
+#include "stats.h"
+
+#include "connection_lib.h"
+
+void updateGnetStatIcon(window_handle win, int icon, int value,
+                        int total)
+{
+  char tempstring[32];
+
+  if (total == 0)
+    Icon_SetText(win, icon, "0 (0.0%)");
+  else
+  {
+    // Prettify the values into the form of 2.4K
+    shortenedStringFromInt(value, tempstring, FALSE);
+
+    sprintf(tempstring, "%s (%.1f%%)", tempstring,
+            (float)(value * 100)/total);
+    Icon_SetText(win, icon, tempstring);
+  }
+}
+
+void redisplayGnetStats(struct stats_gnet *stat, int icon)
+{
+  int                total;
+  window_handle win;
+
+  total = stat->total;
+  win   = ref->win.stats;
+
+  if (ref->win.viewing == ICON_STATISTICS)
+  {
+    updateGnetStatIcon(win, icon + 0, stat->pings,     total);
+    updateGnetStatIcon(win, icon + 2, stat->pongs,     total);
+    updateGnetStatIcon(win, icon + 4, stat->queries,   total);
+    updateGnetStatIcon(win, icon + 6, stat->queryhits, total);
+    updateGnetStatIcon(win, icon + 8, stat->pushs,     total);
+    updateGnetStatIcon(win, icon +10, total,           total);
+  }
+}
+
+void updateFailTotal(void)
+{
+  int total;
+  char tempstring[32];
+  window_handle win;
+
+  total = ref->gnet.stats.outgoing.totalfails;
+  win   = ref->win.stats;
+
+  if (ref->win.viewing == ICON_STATISTICS)
+  {
+    if (total == 0)
+      Icon_SetText(win, 33, "0 (0.0%)");
+    else
+    {
+      shortenedStringFromInt(total, tempstring, FALSE);
+
+      sprintf(tempstring, "%s (%.1f%%)", tempstring,
+              (float)(total * 100)/ref->gnet.stats.outgoing.total);
+      Icon_SetText(win, 33, tempstring);
+    }
+  }
+}
+
+void updateFailStat(int value, int othervalue,
+                    int icon, int total)
+{
+  char tempstring[32];
+  window_handle win;
+
+  win = ref->win.stats;
+
+  if (ref->win.viewing == ICON_STATISTICS)
+  {
+    if (value + othervalue == 0)
+    {
+      // This icon
+      Icon_SetText(win, icon, "0 (0.0%)");
+   }
+    else
+    {
+      shortenedStringFromInt(value, tempstring, FALSE);
+
+      sprintf(tempstring, "%s (%.1f%%)", tempstring,
+              (float)(value * 100)/(value+othervalue));
+      Icon_SetText(win, icon, tempstring);
+    }
+
+    updateFailTotal();
+  }
+}
+
+void statsIncrement(int type, int descriptor)
+{
+  int               value, othervalue = 0, icon = 10;
+  struct stats_gnet *stat;
+
+  switch (type)
+  {
+    case IN:
+      stat = &ref->gnet.stats.incoming;
+      break;
+
+    case OUT:
+      stat = &ref->gnet.stats.outgoing;
+      icon++;
+      break;
+
+    default:
+      return;
+      break;
+  }
+
+  switch (descriptor)
+  {
+    case DESCRIPTOR_PING:
+      stat->pings++;
+      value = stat->pings;
+      break;
+
+    case DESCRIPTOR_PONG:
+      stat->pongs++;
+      value = stat->pongs;
+      if (type == OUT)
+        updateFailStat(stat->pongfails, value, 30, stat->totalfails);
+      break;
+
+    case DESCRIPTOR_BYE:
+      return;
+
+    case DESCRIPTOR_QUERY:
+      stat->queries++;
+      value = stat->queries;
+      break;
+
+    case DESCRIPTOR_QUERYHIT:
+      stat->queryhits++;
+      value = stat->queryhits;
+      if (type == OUT)
+        updateFailStat(stat->queryhitfails, value, 31,
+                       stat->totalfails);
+      break;
+
+    case DESCRIPTOR_PUSH:
+      stat->pushs++;
+      value = stat->pushs;
+      if (type == OUT)
+        updateFailStat(stat->pushfails, value, 32, stat->totalfails);
+      break;
+
+    case NONDESCRIPTOR_PONGFAIL:
+      stat->pongfails++;
+      value      = stat->pongfails;
+      othervalue = stat->pongs;
+      icon = 33;
+      break;
+
+    case NONDESCRIPTOR_QUERYHITFAIL:
+      stat->queryhitfails++;
+      value      = stat->queryhitfails;
+      othervalue = stat->queryhits;
+      icon = 31;
+      break;
+
+    case NONDESCRIPTOR_PUSHFAIL:
+      stat->pushfails++;
+      value      = stat->pushfails;
+      othervalue = stat->pushs;
+      icon = 32;
+      break;
+
+    default:
+      return;
+  }
+
+  stat->total++;
+
+  if (descriptor <= 0xFF)
+    redisplayGnetStats(stat, icon);
+  else
+  {
+    stat->totalfails++;
+
+    updateFailStat(value, othervalue, icon, stat->totalfails);
+  }
+
+  if (type == OUT)
+    updateFailTotal();
+}
+
+void statsCoreIncrement(void)
+{
+  // Increment the number of entries in the recent table
+
+  char tempstring[16];
+
+  ref->gnet.stats.core.r_entries++;
+
+  if (ref->win.viewing == ICON_STATISTICS)
+  {
+    sprintf(tempstring, "%d", ref->gnet.stats.core.r_entries);
+    Icon_SetText(ref->win.stats, ICON_STATS_RENTRIES, tempstring);
+  }
+}
+
+void statsCoreRedisplay(void)
+{
+  // Redisplay the Core Descriptor Tracking Tables stats
+
+  char               tempstring[16];
+  window_handle win;
+  struct stats_core  *stats;
+
+  if (ref->win.viewing == ICON_STATISTICS)
+  {
+    win   = ref->win.stats;
+    stats = &ref->gnet.stats.core;
+
+    sprintf(tempstring, "%d", stats->r_entries);
+    Icon_SetText(win, ICON_STATS_RENTRIES,    tempstring);
+    sprintf(tempstring, "%d", stats->r_size);
+    Icon_SetText(win, ICON_STATS_RSIZE,       tempstring);
+    sprintf(tempstring, "%d", stats->f_entries);
+    Icon_SetText(win, ICON_STATS_FENTRIES,    tempstring);
+    sprintf(tempstring, "%d", stats->f_size);
+    Icon_SetText(win, ICON_STATS_FSIZE,       tempstring);
+
+    sprintf(tempstring, "%ds", stats->r_estimation);
+    Icon_SetText(win, ICON_STATS_RESTIMATION, tempstring);
+    sprintf(tempstring, "%ds", stats->f_timelasted);
+    Icon_SetText(win, ICON_STATS_FLASTED,     tempstring);
+  }
+}
+
+void redisplayStats(void)
+{
+  int               total;
+  struct stats_gnet *stat;
+
+  redisplayGnetStats(&ref->gnet.stats.incoming, 10);
+  redisplayGnetStats(&ref->gnet.stats.outgoing, 11);
+
+  stat  = &ref->gnet.stats.outgoing;
+  total = stat->totalfails;
+
+  updateFailStat(stat->pongfails,     stat->pongs,     30, total);
+  updateFailStat(stat->queryhitfails, stat->queryhits, 31, total);
+  updateFailStat(stat->pushfails,     stat->pushs,     32, total);
+
+  statsCoreRedisplay();
+
+  updateFailTotal();
+}

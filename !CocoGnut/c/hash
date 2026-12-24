@@ -1,0 +1,263 @@
+// Functions to manage the hashing of files in the filestore
+
+#include "cocognut.h"
+#include "hash.h"
+#include "database.h"
+#include "connection_lib.h"
+#include "bigfile.h"
+#include "gui_main.h"
+
+#ifdef ENABLE_DATABASE
+
+void hashScanAndStart(void)
+{
+  // Checks for entries in the filestore that need to have their files
+  // hashed and starts off the process
+
+  int        returnval, cols, hashID, hashDir;
+  const char **dbReturn, **dbReturn2;
+  char       *hashFilename, *hashFullFilename;
+  sqlite_vm  *vm;
+
+  // return;
+
+  databaseQueryReport("SELECT ROWID,dir,filename_lower FROM file WHERE " \
+                      "sha1=\"*\" LIMIT 1", &vm);
+
+  returnval = databaseStep(vm, &cols, &dbReturn, &dbReturn2);
+
+  if (returnval == SQLITE_ROW)
+  {
+    // We've found a file that needs to be hashed. Get the file details...
+
+    hashID  = atoi(dbReturn[0]);
+    hashDir = atoi(dbReturn[1]);
+
+    hashFilename = malloc(strlen(dbReturn[2]) + 1);
+    strcpy(hashFilename, dbReturn[2]);
+
+    // ...and now the directory details
+
+    databaseFinaliseReport(vm);
+
+    databaseQueryReportPrintf("SELECT location FROM dir WHERE ID=%d", &vm,
+                              hashDir);
+
+    returnval = databaseStep(vm, &cols, &dbReturn, &dbReturn2);
+
+    if (returnval == SQLITE_ROW)
+    {
+      hashFullFilename = malloc(strlen(hashFilename) + 2 +
+                                strlen(dbReturn[0]));
+
+      sprintf(hashFullFilename, "%s.%s", dbReturn[0], hashFilename);
+
+      databaseFinaliseReport(vm);
+
+      hashStart(hashID, hashFullFilename);
+
+      free(hashFullFilename);
+    }
+    else
+    {
+      databaseFinaliseReport(vm);
+
+      errorReport(0, "Hash directory not found (%d) for file %s. Error is " \
+                  "%d", hashDir, hashFilename, returnval);
+      ref->gui.fileHash.id = -1;
+    }
+
+    free(hashFilename);
+  }
+  else if (returnval == SQLITE_DONE)
+  {
+    // There are no more files to hash - exit
+
+    databaseFinaliseReport(vm);
+
+    debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "Hash: Nothing to hash\n");
+    ref->gui.fileHash.id = -1;
+  }
+  else
+  {
+    // An error has occurred
+
+    databaseFinaliseReport(vm);
+
+    errorReport(0, "Database error (hashScanAndStart) - %d", returnval);
+  }
+
+  return;
+}
+
+void hashStart(int ID, char *filename)
+{
+  // Setup background process to hash the given file
+
+  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Hash: Starting background " \
+        "hash of file %s\n", filename);
+
+  ref->gui.fileHash.id   = ID;
+  ref->gui.fileHash.buf  = NULL;
+  ref->gui.fileHash.position = 0;
+  ref->gui.fileHash.file = bigOpen(filename, BIG_READ);
+
+  if (ref->gui.fileHash.file == 0)
+  {
+    // hashSecondPoll sees this, and goes on to the next file
+
+    debug(DEBUG_FILESTORE, DEBUG_ERROR, "Hash: Could not open %s\n",
+          filename);
+    return;
+  }
+
+  // Set up parameters for background process
+
+  SHA1Init(&ref->gui.fileHash.context);
+
+  ref->gui.fileHash.buf = malloc(ref->gui.fileHash.bytes);
+
+  if (ref->gui.fileHash.buf == NULL)
+  {
+    debug(DEBUG_WARNING, DEBUG_FILESTORE, "Could not allocate memory " \
+          "for hashing buffer\n");
+  }
+}
+
+void hashFinished(int success)
+{
+  unsigned char rawDigest[20];
+  char          digest[WIRE_SHA1] = "-";
+  sqlite_vm     *vm;
+
+  free(ref->gui.fileHash.buf);
+  ref->gui.fileHash.buf = NULL;
+
+  if (ref->gui.fileHash.file != 0)
+    bigClose(ref->gui.fileHash.file);
+
+  if (success)
+  {
+    // File was successfully hashed
+
+    SHA1Final(rawDigest, &ref->gui.fileHash.context);
+    wireSha1Text(rawDigest, digest);
+
+    debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Hash: Hash is %s\n", digest);
+  }
+
+  // Input this information into the database. If it failed, the "-" stops us
+  // from trying the same file for ever; setupDatabase has it tried again
+
+  if (databaseQueryReportPrintf("UPDATE file SET sha1='%s' WHERE " \
+        "ROWID=%d", &vm, digest, ref->gui.fileHash.id) != SQLITE_OK)
+  {
+    ref->gui.fileHash.id = -1;
+    return;
+  }
+
+  databaseStep(vm, NULL, NULL, NULL);
+  databaseFinaliseReport(vm);
+
+  ref->gui.fileHash.id = -1;
+
+  hashScanAndStart();
+}
+
+void hashSecondPoll(void)
+{
+  // Called every second to continue hashing on any files
+
+  int             time;
+  static int      lighton = 1;
+  int             read;
+  struct fileHash *fileHash;
+
+  fileHash = &ref->gui.fileHash;
+
+  if (fileHash->file == 0 || fileHash->buf == NULL)
+  {
+    hashFinished(FALSE);
+    return;
+  }
+
+  time = Time_Monotonic();
+  read = bigRead(fileHash->file, fileHash->buf, fileHash->bytes,
+                 fileHash->position);
+
+  if (read < 0)
+  {
+    hashFinished(FALSE);
+    return;
+  }
+
+  SHA1Update(&fileHash->context, fileHash->buf, read);
+  fileHash->position += read;
+  time = Time_Monotonic() - time;
+
+  debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "Hash: Read %d bytes, ", read);
+
+  if (read != fileHash->bytes)
+  {
+    hashFinished(TRUE); // The end of the file
+  }
+  else
+  {
+    // We've managed to read in a full chunk. Ensure we're not using too
+    // much poll time. We want to use between 5 and 10 cs
+
+    debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "time taken is %d cs\n", time);
+
+    if (time < 5 && fileHash->bytes <= 512*1024)
+    {
+      // Double the buffer if it's less than 2MB
+
+      fileHash->bytes = fileHash->bytes << 1;
+
+      free(fileHash->buf);
+      fileHash->buf = malloc(fileHash->bytes);
+
+      if (fileHash->buf == NULL)
+      {
+        debug(DEBUG_FILESTORE, DEBUG_WARNING, "Hash: Could not double " \
+              "buffer\n");
+        hashFinished(FALSE);
+      }
+      else
+        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Buffer doubled to %d " \
+              "bytes\n", fileHash->bytes);
+    }
+    else if (time > 10 && fileHash->bytes >= 64*1024)
+    {
+      // Half the buffer if it's more than 64KB
+
+      fileHash->bytes = fileHash->bytes >> 1;
+
+      free(fileHash->buf);
+      fileHash->buf = malloc(fileHash->bytes);
+
+      if (fileHash->buf == NULL)
+      {
+        debug(DEBUG_FILESTORE, DEBUG_WARNING, "Hash: Could not half " \
+              "buffer\n");
+        hashFinished(FALSE);
+      }
+      else
+        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Buffer halved to " \
+              "%d bytes\n", fileHash->bytes);
+    }
+  }
+
+  // Update GUI status icon
+
+  updateStatusIconShare(lighton);
+  lighton = !lighton;
+}
+
+void setupHash(void)
+{
+  // Initial buffer size = 128 KB
+  ref->gui.fileHash.bytes = 128 * 1024;
+}
+
+#endif

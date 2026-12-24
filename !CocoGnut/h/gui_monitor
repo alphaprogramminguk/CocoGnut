@@ -1,0 +1,5 @@
+extern void monitorReInit(int entries);
+extern void monitorInit(void);
+extern void monitorView(void);
+extern void monitorNewEntry(char entry[]);
+extern void monitorEnabledClicked(void);

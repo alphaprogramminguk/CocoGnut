@@ -1,0 +1,51 @@
+// Files of up to 4GB. See h.bigfile
+
+#include <stddef.h>
+#include <swis.h>
+
+#include "bigfile.h"
+
+int bigOpen(const char *name, int mode)
+{
+  int file;
+
+  if (_swix(OS_Find, _INR(0,1) | _OUT(0), mode, name, &file) != NULL)
+    return 0;
+
+  return file;
+}
+
+int bigClose(int file)
+{
+  return _swix(OS_Find, _INR(0,1), 0, file) == NULL;
+}
+
+int bigRead(int file, void *buf, int length, unsigned int position)
+{
+  // Returns the number of bytes read, less than length only at the end of the
+  // file, or -1 if there was an error
+
+  int left;
+
+  if (_swix(OS_GBPB, _INR(0,4) | _OUT(3), 3, file, buf, length, position,
+            &left) != NULL)
+    return -1;
+
+  return length - left;
+}
+
+int bigWrite(int file, const void *buf, int length, unsigned int position)
+{
+  return _swix(OS_GBPB, _INR(0,4), 1, file, buf, length, position) == NULL;
+}
+
+int bigSize(const char *name, unsigned int *size)
+{
+  // FALSE if it is not a file. An archive that is open as a directory (type 3)
+  // is one too
+
+  int type;
+
+  return _swix(OS_File, _INR(0,1) | _OUT(0) | _OUT(4), 17, name, &type,
+               size) == NULL && (type == 1 || type == 3);
+}

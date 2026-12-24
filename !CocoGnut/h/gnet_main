@@ -1,0 +1,22 @@
+extern void connectionPoll(int num);
+extern void checkMinimumConnections(void);
+extern void closeConnection(int num, char reason[]);
+extern void decodeDescriptor(int num, const unsigned char *message,
+                             int length);
+extern int allowIncoming(void);
+extern void decodeLine(int num, char line[]);
+extern void removeConnection(int num);
+extern int getConnectionFromIPPort(int ip, int port);
+extern void sendQueued(int num);
+extern void sendData(int num, const void *data, int length);
+extern int sendMessage(int num, struct wireWriter *w);
+extern void getHostname(int ip, char *output);
+extern int getIPInteger(char *input);
+extern void closeAllGnets(void);
+extern void closeListeningSocket(void);
+extern int clientMode(void);
+extern void firewallSecondPoll(int time);
+extern void firewallReceivedTCP(void);
+extern void firewallReceivedUDP(void);
+extern void firewallCheckNow(void);
+extern void firewallGiveUp(void);
