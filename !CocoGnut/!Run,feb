@@ -7,8 +7,8 @@ RMEnsure FilerSWIs      0.03 Error FilerSWIs 0.03 or later is required
 
 | Modules in System
 
-RMEnsure SharedUnixLibrary 1.06 RMLoad System:Modules.SharedULib
-RMEnsure SharedUnixLibrary 1.06 Error Sorry, you need SharedUnixLibrary 1.02 or above
+RMEnsure SharedUnixLibrary 1.07 RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.07 Error Sorry, you need SharedUnixLibrary 1.07 or above
 
 RMEnsure CryptRandom 0.12 RMLoad System:Modules.CryptRand
 RMEnsure CryptRandom 0.12 Error Sorry, you need CryptRandom 0.12 or above
