@@ -2,6 +2,7 @@
 #define COCOGNUT_RANGES_H
 
 #include "wire.h"
+#include "bandwidth.h"
 
 #define MAX_SOURCES 8
 #define MAX_CANDIDATES 16
@@ -19,6 +20,8 @@ struct sources
   int bad[3], excluded; // Only sole contributors to a rejected piece
   struct tthRoot root;
   int ignoreHints;
+  unsigned int timeout; // Data timeout in centiseconds, or zero for default
+  struct meter meter, stats[MAX_CANDIDATES], push;
 };
 
 struct ranges;
@@ -39,12 +42,21 @@ extern struct ranges *rangesStart(const struct wireHost *hosts, int count,
                                   unsigned int start, unsigned int size);
 extern int rangesReserved(const struct ranges *r, int *ips);
 extern int rangesActive(const struct ranges *r);
+extern int rangesReaders(const struct ranges *r);
+extern int rangesPeers(const struct ranges *r, struct wireHost *out);
+extern unsigned int rangesOffset(const struct ranges *r, int ip);
+extern void sourceReceived(struct sources *s, int ip, int length);
 extern enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
                                    const char *version, const char *hash,
                                    int file, unsigned int *received,
                                    struct wireHost *fallback, struct pieces *pieces,
                                    struct sources *sources);
 extern void rangesFree(struct ranges *r);
+
+static inline unsigned int downloadTimeout(int seconds)
+{
+  return seconds >= 5 && seconds <= 3600 ? seconds * 100 : TIMEOUT_TRANS_DATA;
+}
 
 /* Count body bytes before discarding a prefix we already have. */
 static inline int downloadProgress(unsigned int *bytes, unsigned int length)

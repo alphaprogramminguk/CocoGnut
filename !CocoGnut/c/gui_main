@@ -5,6 +5,11 @@
 
 #include "cocognut.h"
 #include "gui_main.h"
+#include "choices.h"
+#include "desktop.h"
+#include "details.h"
+#include "magnetio.h"
+#include "layout.h"
 
 #include "connection_lib.h"
 #include "gui_list.h"
@@ -44,355 +49,76 @@ void hideMainIcon(int icon)
 
 void removePanes(void)
 {
-  int i, numwins;
+  int i;
 
-  switch (ref->win.viewing)
-  {
-    case ICON_GNUTELLANET:
-      numwins = 2;
-
-      hideMainIcon(ICON_GNET_MAX_WRITE);
-      hideMainIcon(ICON_GNET_MAX_UP);
-      hideMainIcon(ICON_GNET_MAX_DOWN);
-      hideMainIcon(ICON_GNET_MAX_LABEL);
-      hideMainIcon(ICON_GNET_MIN_WRITE);
-      hideMainIcon(ICON_GNET_MIN_UP);
-      hideMainIcon(ICON_GNET_MIN_DOWN);
-      hideMainIcon(ICON_GNET_MIN_LABEL);
-      hideMainIcon(ICON_GNET_LABEL);
-      #ifdef ENABLE_QRP
-        hideMainIcon(ICON_GNET_ULTRA_LABEL);
-        hideMainIcon(ICON_GNET_ULTRA_WRITE);
-        hideMainIcon(ICON_GNET_ULTRA_UP);
-        hideMainIcon(ICON_GNET_ULTRA_DOWN);
-      #endif
-
-      break;
-
-    case ICON_UPLOADS:
-      #ifdef ENABLE_FILESTORE
-        numwins = 4;
-      #else
-        numwins = 1;
-      #endif
-      break;
-
-    case ICON_DOWNLOADS:
-      numwins = 4;
-      break;
-
-    case ICON_SEARCH:
-      numwins = 2;
-
-      hideMainIcon(ICON_SEARCH_CURLABEL);
-      hideMainIcon(ICON_SEARCH_CURTEXT);
-      hideMainIcon(ICON_SEARCH_MENU);
-      hideMainIcon(ICON_SEARCH_NEWWRITE);
-      hideMainIcon(ICON_SEARCH_NEWLABEL);
-
-      break;
-
-    case ICON_MONITOR:
-      numwins = 1;
-
-      // Make these icons appear off the window
-
-      hideMainIcon(ICON_MONITOR_ENABLED);
-      hideMainIcon(ICON_MONITOR_NUMLABEL);
-      hideMainIcon(ICON_MONITOR_NUMWRITE);
-
-      break;
-
-    case ICON_STATISTICS:
-      numwins = 1;
-      break;
-
-    default:
-      numwins = 0;
-      break;
-  }
-
-  // Delete the pane windows 0 (deleting 0 x times will delete all x
-  // panes)
-
-  for (i = 0; i < numwins; i++)
-    Pane2_DeletePane(ref->win.main, 0);
+  layoutRemove();
+  for (i = ICON_MONITOR_ENABLED; i <= ICON_GNET_ULTRA_DOWN; i++)
+    hideMainIcon(i);
 }
 
 void openNewPanes(int choice)
 {
-  wimp_point    offset;
-
-  // Remove the old panes
   removePanes();
-  Icon_Deselect(ref->win.main, ref->win.viewing);
-
-  // This is the presently viewed window, and set the icon
+  if (ref->win.viewing != -1)
+    Icon_Deselect(ref->win.main, ref->win.viewing);
+  if (choice == -1)
+    choice = ICON_GNUTELLANET;
   ref->win.viewing = choice;
   Icon_Select(ref->win.main, choice);
 
   switch (choice)
   {
-    case -1:// Initial state
-      ref->win.viewing    = ICON_GNUTELLANET;
-
     case ICON_GNUTELLANET:
       ref->win.gnet_title = Window_Create("gnuttitle", 0);
-      ref->win.gnet       = Window_Create("gnut", 0);
-
-      offset.x = 248;
-      offset.y = -136;
-
-      #ifdef ENABLE_RESIZE
-        Pane2_AddPane(ref->win.main, ref->win.gnet, NULL, NULL,
-                      pane2_HRESIZE + pane2_HSTRETCH + pane2_MAINTAIN +
-                      pane2_MAINTOP + pane2_VRESIZE + pane2_VSTRETCH);
-      #else
-        Pane2_AddPane(ref->win.main, ref->win.gnet, &offset, NULL,
-                      pane2_FIXED);
-      #endif
-
-      offset.x = 248;
-      offset.y = -728;
-
-      #ifdef ENABLE_RESIZE
-        Pane2_AddPane(ref->win.main, ref->win.gnet_title, NULL, NULL,
-                      pane2_HRESIZE + pane2_HSTRETCH + pane2_MAINTAIN +
-                      pane2_MAINTOP);
-      #else
-        Pane2_AddPane(ref->win.main, ref->win.gnet_title, &offset, NULL,
-                      pane2_FIXED);
-      #endif
-
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
-
-      if (clientMode() == LEGACY)
-      {
-        // We show the legacy icons
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MAX_WRITE, 1162, -708, 1226, -652));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MAX_UP,    1234, -680, 1266, -648));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MAX_DOWN,  1234, -712, 1266, -680));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MAX_LABEL, 1058, -704, 1158, -660));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MIN_WRITE, 958, -708, 1022, -652));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MIN_UP, 1030, -680, 1062, -648));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MIN_DOWN, 1030, -712, 1062, -680));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_MIN_LABEL, 854, -704, 954, -660));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_LABEL, 536, -704, 876, -660));
-
-        Icon_SetCaret(ref->win.main, ICON_GNET_MIN_WRITE);
-      }
-      else
-      {
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_ULTRA_LABEL, 960, -704, 1148, -660));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_ULTRA_WRITE, 1152, -708, 1216, -652));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_ULTRA_UP, 1224, -680, 1256, -648));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_ULTRA_DOWN, 1224, -712, 1256, -680));
-
-        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-          ICON_GNET_LABEL, 626, -704, 966, -660));
-
-        Icon_SetCaret(ref->win.main, ICON_GNET_ULTRA_WRITE);
-      }
-
+      ref->win.gnet = Window_Create("gnut", 0);
+      openWindow(ref->win.main);
+      Icon_SetCaret(ref->win.main, clientMode() == LEGACY ?
+                    ICON_GNET_MIN_WRITE : ICON_GNET_ULTRA_WRITE);
       redisplayGnets();
-
       break;
 
     case ICON_SEARCH:
-      ref->win.search       = Window_Create("search", 0);
+      ref->win.search = Window_Create("search", 0);
       ref->win.search_title = Window_Create("searchtitle", 0);
-
-      offset.x = 248;
-      offset.y = -136;
-
-      Pane2_AddPane(ref->win.main, ref->win.search, &offset, NULL,
-                    pane2_FIXED);
-
-      offset.x = 248;
-      offset.y = -728;
-
-      Pane2_AddPane(ref->win.main, ref->win.search_title, &offset, NULL,
-                    pane2_FIXED);
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_SEARCH_CURLABEL, 258, -704, 518, -660));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_SEARCH_CURTEXT, 522, -708, 726, -656));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_SEARCH_MENU, 732, -708, 778, -656));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_SEARCH_NEWWRITE, 1002, -708, 1258, -652));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_SEARCH_NEWLABEL, 784, -704, 1004, -660));
-
+      openWindow(ref->win.main);
       searchView();
-
       break;
 
     case ICON_MONITOR:
-      ref->win.smon     = Window_Create("smon", 0);
-
-      offset.x =  248;
-      offset.y = -136;
-
-      Pane2_AddPane(ref->win.main, ref->win.smon,     &offset, NULL,
-                    pane2_FIXED);
-
-      offset.x =  244;
-      offset.y = -74;
-
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_MONITOR_ENABLED , 246, -704, 456, -660));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_MONITOR_NUMLABEL, 744, -704, 1148, -660));
-
-      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main,
-        ICON_MONITOR_NUMWRITE, 1152, -708, 1256, -656));
-
+      ref->win.smon = Window_Create("smon", 0);
+      openWindow(ref->win.main);
       monitorView();
-
       break;
 
     case ICON_STATISTICS:
-      offset.x = 248;
-      offset.y = -72;
       ref->win.stats = Window_Create("stats", 0);
-
-      Pane2_AddPane(ref->win.main, ref->win.stats, &offset, NULL,
-                    pane2_FIXED);
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
+      openWindow(ref->win.main);
       redisplayStats();
       break;
 
     case ICON_DOWNLOADS:
-      ref->win.download        = Window_Create("download", 0);
-
-      offset.x = 248;
-      offset.y = -426;
-
-      Pane2_AddPane(ref->win.main, ref->win.download, &offset,
-                    NULL, pane2_FIXED);
-
-      ref->win.download_title  = Window_Create("dltitle", 0);
-
-      offset.x = 248;
-      offset.y = -728;
-
-      Pane2_AddPane(ref->win.main, ref->win.download_title, &offset,
-                    NULL, pane2_FIXED);
-
-      ref->win.downqueue       = Window_Create("downqueue", 0);
-
-      offset.x = 248;
-      offset.y = -70;
-
-      Pane2_AddPane(ref->win.main, ref->win.downqueue, &offset,
-                    NULL, pane2_FIXED);
-
+      ref->win.download = Window_Create("download", 0);
+      ref->win.download_title = Window_Create("dltitle", 0);
+      ref->win.downqueue = Window_Create("downqueue", 0);
       ref->win.downqueue_title = Window_Create("dqtitle", 0);
-
-      offset.x = 248;
-      offset.y = -372;
-
-      Pane2_AddPane(ref->win.main, ref->win.downqueue_title, &offset,
-                    NULL, pane2_FIXED);
-
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
+      openWindow(ref->win.main);
       downloadView();
       break;
 
     case ICON_UPLOADS:
       #ifdef ENABLE_FILESTORE
-        ref->win.upload        = Window_Create("upload", 0);
-
-        offset.x = 248;
-        offset.y = -226;
-      #else
-        ref->win.upload        = Window_Create("uploadblank", 0);
-
-        offset.x = 248;
-        offset.y = -74;
-      #endif
-
-      Pane2_AddPane(ref->win.main, ref->win.upload, &offset,
-                    NULL, pane2_FIXED);
-
-      #ifdef ENABLE_FILESTORE
-        ref->win.upload_title   = Window_Create("ultitle", 0);
-
-        offset.x = 248;
-        offset.y = -728;
-
-        Pane2_AddPane(ref->win.main, ref->win.upload_title, &offset,
-                      NULL, pane2_FIXED);
-
-        ref->win.upqueue        = Window_Create("uploadqueue", 0);
-
-        offset.x = 248;
-        offset.y = -70;
-
-        Pane2_AddPane(ref->win.main, ref->win.upqueue, &offset,
-                      NULL, pane2_FIXED);
-
+        ref->win.upload = Window_Create("upload", 0);
+        ref->win.upload_title = Window_Create("ultitle", 0);
+        ref->win.upqueue = Window_Create("uploadqueue", 0);
         ref->win.upqueue_title = Window_Create("uqtitle", 0);
-
-        offset.x = 248;
-        offset.y = -170;
-
-        Pane2_AddPane(ref->win.main, ref->win.upqueue_title, &offset,
-                      NULL, pane2_FIXED);
-      #endif
-
-      Pane2_Show(ref->win.main, open_WHEREVER);
-
-      #ifdef ENABLE_FILESTORE
+        openWindow(ref->win.main);
         uploadView();
+      #else
+        ref->win.upload = Window_Create("uploadblank", 0);
+        openWindow(ref->win.main);
       #endif
-
       break;
   }
-
-  // Wimp_ForceRedraw
-
-  E(SWI(5, 0, 0x400D1, ref->win.main, 246, -712, 1262, -648));
-
-  openWindow(ref->win.main);
 }
 
 void removeGnets(void)
@@ -448,6 +174,22 @@ void alterDownloads(int queue, int action)
           downloadStart(i);
           break;
 
+        case 4:
+          downloadPause(i);
+          break;
+
+        case 5:
+          downloadResume(i);
+          break;
+
+        case 6:
+          detailsDownload(i);
+          return;
+
+        case 7:
+          detailsFolder(i);
+          return;
+
         case 3:// Restart
           downloadCloseConnection(i, "User restarted", FALSE);
 
@@ -502,12 +244,10 @@ BOOL click(event_pollblock *event, void *passed)
   struct reference *ref;
   window_handle winh, viewing;
   icon_handle   iconh;
-  #ifdef ENABLE_RESIZE
-    drag_block    drag;
-    wimp_point    *mousePos;
-    mouse_block   ptrInfo;
-  #endif
+  struct result *result;
 
+  if (desktopEvent(event))
+    return TRUE;
   ref = (struct reference *)passed;
 
   winh  = event->data.mouse.window;
@@ -552,6 +292,8 @@ BOOL click(event_pollblock *event, void *passed)
       Menu_SetFlags(ref->menu.thissearch, 0, FALSE,
                     !guiListIsSelected(ICON_SEARCH));
 
+      result = searchSelected();
+      Menu_SetFlags(ref->menu.thissearchsub, 2, FALSE, !result || !result->sha1[0]);
       Menu_Show(ref->menu.thissearch, event->data.mouse.pos.x,
                 event->data.mouse.pos.y);
 
@@ -705,20 +447,6 @@ BOOL click(event_pollblock *event, void *passed)
             ref->menu.current = ref->menu.search;
             break;
 
-          // The dragger
-
-          #ifdef ENABLE_RESIZE
-            case ICON_DRAGGER:
-              mousePos = malloc(sizeof(wimp_point));
-              Wimp_GetPointerInfo(&ptrInfo);
-              //*mousePos = ptrInfo.pos;
-              Drag_Initialise(TRUE);
-              Drag_SetHandlers((drag_handler)dragPoll,
-                               NULL, mousePos);
-              drag.window = ref->win.main;
-              drag.type = drag_RESIZEWINDOW;
-              Wimp_DragBox(&drag);
-          #endif
         }
       }
 
@@ -772,7 +500,7 @@ BOOL menu_choice(event_pollblock *event, void *passed)
         break;
 
       case 2: // Configure
-        showConfig();
+        choicesOpen(desktopRefresh);
         break;
 
       case 3: // Quit
@@ -871,6 +599,20 @@ BOOL menu_choice(event_pollblock *event, void *passed)
             searchDownloadFiles();
             break;
 
+          case 1:
+            if (searchSelected())
+              detailsResult(searchSelected());
+            break;
+
+          case 2:
+            if (searchSelected())
+              magnetCopyResult(searchSelected());
+            break;
+
+          case 3:
+            searchToggle();
+            break;
+
           case -1://No menu item - ignore
             break;
 
@@ -886,6 +628,10 @@ BOOL menu_choice(event_pollblock *event, void *passed)
 
       case 2:// Clear search
         searchClearCurrent();
+        break;
+
+      case 3:
+        searchFilter();
         break;
 
       default:
@@ -912,6 +658,10 @@ BOOL menu_choice(event_pollblock *event, void *passed)
           case 2://Return to queue
             alterDownloads(FALSE, 1);
             break;
+
+          case 3: alterDownloads(FALSE, 4); break;
+          case 4: alterDownloads(FALSE, 6); break;
+          case 5: alterDownloads(FALSE, 7); break;
 
           case -1://No menu item - ignore
             break;
@@ -950,6 +700,12 @@ BOOL menu_choice(event_pollblock *event, void *passed)
           case 1://Cancel download
             alterDownloads(TRUE, 0);
             break;
+
+          case 2: alterDownloads(TRUE, 4); break;
+          case 3: alterDownloads(TRUE, 5); break;
+          case 4: alterDownloads(TRUE, 6); break;
+          case 5: alterDownloads(TRUE, 7); break;
+          case -1: break;
 
           default:
             errorReport(0, "Menu item not found");
@@ -1022,147 +778,39 @@ BOOL infoWarning(event_pollblock *event, void *ref)
 
 void openWindow(window_handle winh)
 {
-  Pane2_Show(winh, open_WHEREVER);
-
-  // Sort out opening pane windows
-
-  // if (winh == ref.main_win)
-  // {
-    // Window_Show(ref.gnet_title, open_WHEREVER);
-    // Window_Show(ref.gnet_win,   open_WHEREVER);
-  // }
+  if (winh == ref->win.main)
+    layoutOpen(NULL);
+  else
+    Pane2_Show(winh, open_WHEREVER);
 }
 
 BOOL pollOpenWindow(event_pollblock *event, void *passed)
 {
-  window_handle window;
-  wimp_rect *rect;
-  convert_block mainCoords;
-  window_info mainInfo;
+  window_handle window = event->data.openblock.window;
 
-  window = event->data.openblock.window;
-  rect   = &event->data.openblock.screenrect;
-
-  // If this is the search window, we need to note down the current scroll
-  // position
-
-  Wimp_OpenWindow(&event->data.openblock);
-
-  if (ref->win.viewing == ICON_SEARCH &&
-      window == ref->win.search)
-    searchScrolledWindow(event);
-
-  // errorReport(0, "PW");
-
-  //#ifdef ENABLE_RESIZE
+  if (desktopEvent(event))
     return TRUE;
-  //#endif
 
-  // Sort out the resizing of windows
-
-  if (window == ref->win.gnet)
+  if (window == ref->win.main)
   {
-    // Get the co-ordinates of the main window and change the extent
-    // of the window appropriately
-
-    // For the visible area
-    Window_GetCoords(ref->win.main, &mainCoords);
-
-    // For the extent
-    Window_GetInfo(ref->win.main, &mainInfo);
-
-    //Window_SetExtent(ref->win.main, coords.screenrect.min.x, coords.screenrect.min.y, coords.screenrect.max.x, coords.screenrect.max.y);
-    // + rect->max.x, coords.screenrect.max.y + rect->max.y);
-    Window_SetExtent(ref->win.main, mainInfo.block.workarearect.min.x, mainInfo.block.workarearect.min.y, mainInfo.block.workarearect.max.x, rect->max.y - rect->min.y );
-
-    // Reopen the main window
-    event->data.openblock.window = ref->win.main;
-    event->data.openblock.behind = ref->win.gnet;
-    event->data.openblock.screenrect.max.x = mainCoords.screenrect.max.x;
-    // event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
-    event->data.openblock.screenrect.min.y = -(rect->max.y - rect->min.y);
-    event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
-    event->data.openblock.screenrect.min.x = mainCoords.screenrect.min.x;
-    Wimp_OpenWindow(&event->data.openblock);
-
-    //Window_SetExtent(ref->win.main, -100, -100, 100, 100);
+    layoutOpen(&event->data.openblock);
+    return TRUE;
   }
 
-  return(TRUE);
+  Wimp_OpenWindow(&event->data.openblock);
+  if (ref->win.viewing == ICON_SEARCH && window == ref->win.search)
+    searchScrolledWindow(event);
+  return TRUE;
 }
-
-#ifdef ENABLE_RESIZE
-/**
- * Called when dragging is being performed (only the resize icon does
- * this at present).
- */
-void dragPoll(void *mousePos)
-{
-  convert_block mainCoords;
-  mouse_block   mouse;
-  int           x, y;
-  char          text[500];
-  window_info      winInfo;
-  window_openblock winOpenBlock;
-
-  // errorReport(0, "dragPoll");
-
-  // Get the mouse co-ords
-
-  Wimp_GetPointerInfo(&mouse);
-
-  x = mouse.pos.x;
-  y = mouse.pos.y;
-
-  SWI(0, 2, SWI_OS_Mouse, &x, &y);
-
-  // Reposition the drag icon
-
-  Window_GetCoords(ref->win.main, &mainCoords);
-
-  x = x - mainCoords.screenrect.min.x;
-  y = y - mainCoords.screenrect.max.y;
-
-  E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main, ICON_DRAGGER,
-    x, y, x + 50, y + 50));
-
-  Icon_SetText(ref->win.main, ICON_DRAGGER, "");
-
-  // Resize the window
-
-  Window_GetInfo(ref->win.main, &winInfo);
-
-  sprintf(text, "[%d , %d] (%d , %d)", x, y, winInfo.block.screenrect.min.x, winInfo.block.screenrect.max.x);
-  Icon_SetText(ref->win.main, ICON_STATUS, text);
-
-  // Reopen the main window
-  winOpenBlock.screenrect = winInfo.block.screenrect;
-  winOpenBlock.scroll     = winInfo.block.scroll;
-  winOpenBlock.window = ref->win.main;
-  winOpenBlock.behind = winInfo.block.behind;
-  //winOpenBlock.openblock.screenrect.max.x = mainCoords.screenrect.max.x;
-  // event->data.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
-  //winOpenBlock.openblock.screenrect.min.y = -(rect->max.y - rect->min.y);
-  //winOpenBlock.openblock.screenrect.max.y = mainCoords.screenrect.max.y;
-  //winOpenBlock.openblock.screenrect.min.x = mainCoords.screenrect.min.x;
-  winOpenBlock.screenrect.min.x = x;
-  winOpenBlock.screenrect.max.y = y;
-  Wimp_OpenWindow(&winOpenBlock);
-
-
-  //E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.main, ICON_DRAGGER,
-  //  mainCoords.screenrect.max.x - 50,
-  //  mainCoords.screenrect.min.y,
-  //  mainCoords.screenrect.max.x,
-  //  mainCoords.screenrect.min.y + 50));
-}
-#endif
 
 BOOL pollCloseWindow(event_pollblock *event, void *passed)
 {
   struct reference *ref;
 
   ref = (struct reference *)passed;
+
+  if (desktopEvent(event))
+    return TRUE;
 
   Wimp_CloseWindow(event->data.openblock.window);
 
@@ -1270,8 +918,8 @@ int createHostIcon(int number)
   struct iconcreate      create;
   struct icon_data_indir indir;
 
-  icon.minx = 0;
-  icon.maxx = 262;
+  icon.minx = listTitleXpos(ICON_GNUTELLANET, 0);
+  icon.maxx = listTitleXpos(ICON_GNUTELLANET, 1);
   gnetIconFlags(&icon, ref->gnet.array[number].position);
 
   indir.text       = ref->gnet.array[number].iptext;
@@ -1295,8 +943,8 @@ void createTypeIcon(int number)
   struct iconcreate      create;
   struct icon_data_indir indir;
 
-  icon.minx  = 262;
-  icon.maxx  = 352;
+  icon.minx = listTitleXpos(ICON_GNUTELLANET, 1);
+  icon.maxx = listTitleXpos(ICON_GNUTELLANET, 2);
   gnetIconFlags(&icon, ref->gnet.array[number].position);
   indir.text       = ref->gnet.array[number].typetext;
   indir.validation = ref->gnet.null_valid;
@@ -1319,8 +967,8 @@ void createVendorIcon(int number)
   struct iconcreate      create;
   struct icon_data_indir indir;
 
-  icon.minx  = 352;
-  icon.maxx  = 650;
+  icon.minx = listTitleXpos(ICON_GNUTELLANET, 2);
+  icon.maxx = listTitleXpos(ICON_GNUTELLANET, 3);
   gnetIconFlags(&icon, ref->gnet.array[number].position);
   indir.text       = ref->gnet.array[number].vendor;
   indir.validation = ref->gnet.null_valid;
@@ -1341,8 +989,8 @@ void createStatusIcon(int number)
   struct iconcreate      create;
   struct icon_data_indir indir;
 
-  icon.minx  = 650;
-  icon.maxx  = 972;
+  icon.minx = listTitleXpos(ICON_GNUTELLANET, 3);
+  icon.maxx = listTitleXpos(ICON_GNUTELLANET, 4);
   gnetIconFlags(&icon, ref->gnet.array[number].position);
   indir.text       = ref->gnet.array[number].statustext;
   indir.validation = ref->gnet.null_valid;
@@ -1484,6 +1132,7 @@ void setDownloadStatusText(int num, char string[])
   download = &ref->gnet.download[num];
 
   copyText(download->info, sizeof(download->info), string);
+  desktopStatus(num);
 
   if (ref->win.viewing == ICON_DOWNLOADS)
   {
@@ -1492,6 +1141,7 @@ void setDownloadStatusText(int num, char string[])
     else
       win = ref->win.download;
 
+    Wimp_SetIconState(win, download->icon + 2, 0, 0);
     Wimp_SetIconState(win, download->icon + ICONLIST_DOWNLOADS - 1, 0, 0);
   }
 
@@ -1538,6 +1188,8 @@ void setTransferStatusText(int num, char string[], int type)
   }
 
   copyText(info, 64, string);
+  if (type == ICON_DOWNLOADS)
+    desktopStatus(num);
 
   if (win != -1)
     Wimp_SetIconState(win, icon, 0, 0);
@@ -1564,6 +1216,9 @@ BOOL keyPressed(event_pollblock *event)
   char          tempstring[MAGNET_MAX + 2], found = FALSE;
   key_block     *keyblock;
   window_handle win;
+
+  if (desktopEvent(event))
+    return TRUE;
 
   keyblock = &event->data.key;
 
@@ -1680,37 +1335,7 @@ void updateStatusIcons(char type)
 
 void checkWindowHeight(window_handle win, int height)
 {
-  int minx, miny, maxx, maxy, minheight;
-
-  if (win == ref->win.gnet && ref->win.viewing == ICON_GNUTELLANET)
-    minheight = 592;
-  else if (win == ref->win.search && ref->win.viewing == ICON_SEARCH)
-    minheight = 592;
-  else if (win == ref->win.smon && ref->win.viewing == ICON_MONITOR)
-    minheight = 636;
-  else if ((win == ref->win.download || win == ref->win.downqueue) &&
-           ref->win.viewing == ICON_DOWNLOADS)
-    minheight = 300;
-
-  else if (win == ref->win.upload && ref->win.viewing == ICON_UPLOADS)
-    minheight = 500;
-  else
-  {
-    errorReport(0, "Could not set minimum window height");
-    return;
-  }
-
-  if (height < minheight)
-    height = minheight;
-
-  // Set window dimensions
-
-  minx = 0;
-  miny = -height;
-  maxx = 972;
-  maxy = 0;
-
-  Window_SetExtent(win, minx, miny, maxx, maxy);
+  layoutExtent(win, height);
 }
 
 void message_TaskInit(event_pollblock *event, void *passed)
@@ -1769,6 +1394,8 @@ BOOL message_MenusDeleted(event_pollblock *event, void *passed)
 
 BOOL message_UserMessage(event_pollblock *event, void *passed)
 {
+  if (magnetMessage(event))
+    return TRUE;
   switch (event->type)
   {
     // Catch User Messages (17)

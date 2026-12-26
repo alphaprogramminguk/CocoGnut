@@ -1,2 +1,3 @@
-extern int filerActionMove(char *filename);
+extern int filerActionMove(int num);
+extern void filerOpenFolder(int num);
 extern void filerActionReply(event_pollblock *event);

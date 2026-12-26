@@ -74,9 +74,19 @@ void transferConnectionPoll(int num, int type)
 
   if (binary == BINARY_YES)
   {
+    struct download *d = type == ICON_DOWNLOADS ? &ref->gnet.download[num] : NULL;
+    int left = READS_PER_POLL * sizeof(buf);
+    if (d)
+    {
+      d->timeout += bandwidthWait(d->limited);
+      left = bandwidthGrant(BW_DOWN, left);
+      if (!left)
+        return;
+      d->limited = FALSE;
+    }
     for (i = 0; i < READS_PER_POLL; i++)
     {
-      length = socketReadData(socket, buf, sizeof(buf));
+      length = socketReadData(socket, buf, left < (int)sizeof(buf) ? left : (int)sizeof(buf));
 
       if (length < 0)
       {
@@ -97,14 +107,21 @@ void transferConnectionPoll(int num, int type)
 
       // Nobody has any more to say once we are uploading to them
 
-      if (type == ICON_DOWNLOADS)
+      if (d)
       {
-        if (downloadProgress(&ref->gnet.download[num].bodyBytes, length))
+        sourceReceived(&d->sources, d->push ? 0 : d->peer.ip, length);
+        left -= length;
+        if (downloadProgress(&d->bodyBytes, length))
           timeoutReset(type, num);
         downloadDecodeBinary(num, buf, length);
 
         if (transferStatusNow(num, type) != STATUS_CONNECTED)
           return;
+        if (!left)
+        {
+          d->limited = i + 1 < READS_PER_POLL;
+          return;
+        }
       }
     }
 

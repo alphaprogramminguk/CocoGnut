@@ -1,0 +1,234 @@
+#include "cocognut.h"
+#include "choices.h"
+#include "options.h"
+#include "bandwidth.h"
+#include "setup.h"
+
+window_handle dialogCreate(char *title, int width, int height)
+{
+  window_block b;
+  window_handle w;
+  memset(&b, 0, sizeof(b));
+  Screen_CacheModeInfo();
+  b.flags.data.newflags = b.flags.data.moveable = b.flags.data.autoredraw = 1;
+  b.flags.data.titlebar = b.flags.data.closeicon = b.flags.data.backicon = 1;
+  b.colours.cols.titlefore = b.colours.cols.workfore = colour_BLACK;
+  b.colours.cols.titleback = b.colours.cols.workback = colour_GREY1;
+  b.colours.cols.titlefocus = colour_CREAM;
+  b.colours.cols.scrollouter = colour_GREY3;
+  b.colours.cols.scrollinner = colour_GREY1;
+  b.titleflags.value = icon_TEXT | icon_INDIRECTED | icon_HCENTRE | icon_VCENTRE;
+  b.title.indirecttext.buffer = title;
+  b.title.indirecttext.validstring = (char *)-1;
+  b.title.indirecttext.bufflen = strlen(title) + 1;
+  b.spritearea = (void *)1;
+  b.behind = -1;
+  b.workarearect.min.y = -height;
+  b.workarearect.max.x = width;
+  if (width > screen_size.x - 64)
+  {
+    b.flags.data.hscroll = 1;
+    width = screen_size.x - 64;
+  }
+  if (height > screen_size.y - 160)
+  {
+    b.flags.data.vscroll = 1;
+    height = screen_size.y - 160;
+  }
+  b.screenrect.max.x = width;
+  b.screenrect.max.y = height;
+  if (Wimp_CreateWindow(&b, &w))
+    return -1;
+  return w;
+}
+
+icon_handle dialogIcon(window_handle w, int x, int top, int width,
+                       char *text, int size, int kind)
+{
+  icon_createblock b;
+  icon_block *i = &b.icondata;
+  icon_handle handle;
+  b.window = w;
+  i->workarearect.min.x = x;
+  i->workarearect.max.x = x + width;
+  i->workarearect.max.y = -top;
+  i->workarearect.min.y = -top - 44;
+  i->flags.value = icon_TEXT | icon_INDIRECTED | icon_VCENTRE;
+  i->flags.data.foreground = colour_BLACK;
+  i->data.indirecttext.buffer = text;
+  i->data.indirecttext.bufflen = size ? size : strlen(text) + 1;
+  i->data.indirecttext.validstring = (char *)-1;
+  switch (kind)
+  {
+    case DLG_TICK:
+      i->flags.data.buttontype = iconbtype_CLICK;
+      i->flags.data.sprite = 1;
+      i->data.indirecttext.validstring = "Soptoff,opton";
+      break;
+    case DLG_BUTTON:
+      i->flags.data.buttontype = iconbtype_RELEASE;
+      i->flags.value |= icon_BORDER | icon_FILLED | icon_HCENTRE;
+      i->flags.data.background = colour_GREY1;
+      i->data.indirecttext.validstring = "R5,3";
+      break;
+    case DLG_NUMBER:
+    case DLG_TEXT:
+      i->flags.data.buttontype = iconbtype_WRITABLE;
+      i->flags.value |= icon_BORDER | icon_FILLED;
+      i->data.indirecttext.validstring = kind == DLG_NUMBER ? "A0-9;R6,3" : "R6,3";
+      break;
+  }
+  if (Wimp_CreateIcon(&b, &handle))
+    return -1;
+  return handle;
+}
+
+void choicesApply(void)
+{
+  ref->gnet.config.dl_max = ref->gnet.settings.dl_max = options.downloads;
+  ref->gnet.config.dl_maxsingle = ref->gnet.settings.dl_maxsingle = options.single;
+  ref->gnet.config.dl_sources = ref->gnet.settings.dl_sources = options.sources;
+  ref->gnet.config.ul_max = ref->gnet.settings.ul_max = options.uploads;
+  ref->gnet.config.ul_maxsingle = ref->gnet.settings.ul_maxsingle = options.uploadSingle;
+  bandwidthSet(options.downloadSpeed, options.uploadSpeed);
+}
+
+static window_handle window = -1;
+static icon_handle controls[OPTION_COUNT], save, cancel, advanced;
+static char numbers[OPTION_COUNT][16];
+static void (*changed)(void);
+
+static int createChoices(void)
+{
+  int i, y;
+  window = dialogCreate("CocoGnut choices", 1064, 564);
+  if (window == -1)
+    return FALSE;
+  for (i = 0; i < OPTION_COUNT; i++)
+  {
+    y = 16 + (i % 8) * 52;
+    if (fields[i].max == 1)
+      controls[i] = dialogIcon(window, 550, y, 498, fields[i].label, 0, DLG_TICK);
+    else
+    {
+      if (dialogIcon(window, 16, y, 348, fields[i].label, 0, DLG_LABEL) == -1)
+        return FALSE;
+      controls[i] = dialogIcon(window, 368, y, 148, numbers[i], sizeof(numbers[i]), DLG_NUMBER);
+    }
+    if (controls[i] == -1)
+      return FALSE;
+  }
+  if (dialogIcon(window, 16, 436, 1032, "Set either speed to 0 for no limit.", 0, DLG_LABEL) == -1)
+    return FALSE;
+  advanced = dialogIcon(window, 16, 500, 320, "Advanced (text)...", 0, DLG_BUTTON);
+  cancel = dialogIcon(window, 700, 500, 160, "Cancel", 0, DLG_BUTTON);
+  save = dialogIcon(window, 888, 500, 160, "Save", 0, DLG_BUTTON);
+  return advanced != -1 && cancel != -1 && save != -1;
+}
+
+void choicesOpen(void (*refresh)(void))
+{
+  int i;
+  changed = refresh;
+  if (window == -1 && !createChoices())
+  {
+    if (window != -1)
+      Wimp_DeleteWindow(window);
+    window = -1;
+    errorReport(0, "Unable to create the Choices window");
+    return;
+  }
+  if (!Window_IsOpen(window))
+    for (i = 0; i < OPTION_COUNT; i++)
+    {
+      if (fields[i].max == 1)
+        Icon_SetSelect(window, controls[i], *fields[i].value);
+      else
+        sprintf(numbers[i], "%d", *fields[i].value);
+    }
+  Window_Show(window, open_CENTERED);
+  Icon_SetCaret(window, controls[0]);
+}
+
+static void saveChoices(void)
+{
+  int i, values[OPTION_COUNT];
+  char text[sizeof(numbers[0])];
+  for (i = 0; i < OPTION_COUNT; i++)
+  {
+    if (fields[i].max == 1)
+      values[i] = !!Icon_GetSelect(window, controls[i]);
+    else
+    {
+      Icon_GetText(window, controls[i], text);
+      values[i] = optionNumber(i, text);
+      if (values[i] < 0)
+      {
+        errorReport(0, "%s must be between %d and %d.", fields[i].label,
+                    fields[i].min, fields[i].max);
+        Icon_SetCaret(window, controls[i]);
+        return;
+      }
+    }
+  }
+  if (!optionsSave(values))
+  {
+    errorReport(0, "Choices could not be saved. Check for conflicting edits, "
+                   "ChoicesOld, ChoicesNew or a disc error. No settings were applied.");
+    return;
+  }
+  choicesApply();
+  Wimp_CloseWindow(window);
+  if (changed)
+    changed();
+}
+
+BOOL choicesEvent(event_pollblock *event)
+{
+  icon_handle icon;
+  int i;
+  if (window == -1)
+    return FALSE;
+  switch (event->type)
+  {
+    case event_OPEN:
+    case event_CLOSE:
+      if (event->data.openblock.window != window)
+        return FALSE;
+      if (event->type == event_OPEN)
+        Wimp_OpenWindow(&event->data.openblock);
+      else
+        Wimp_CloseWindow(window);
+      break;
+    case event_KEY:
+      if (event->data.key.caret.window != window)
+        return FALSE;
+      if (event->data.key.code == 13)
+        saveChoices();
+      else if (event->data.key.code == 27)
+        Wimp_CloseWindow(window);
+      else
+        Wimp_ProcessKey(event->data.key.code);
+      break;
+    case event_CLICK:
+      if (event->data.mouse.window != window)
+        return FALSE;
+      if (event->data.mouse.button.data.menu)
+        break;
+      icon = event->data.mouse.icon;
+      if (icon == save)
+        saveChoices();
+      else if (icon == cancel)
+        Wimp_CloseWindow(window);
+      else if (icon == advanced)
+        showConfig();
+      else
+        for (i = 0; i < OPTION_COUNT; i++)
+          if (icon == controls[i] && fields[i].max == 1)
+            Icon_SetSelect(window, icon, !Icon_GetSelect(window, icon));
+      break;
+    default:
+      return FALSE;
+  }
+  return TRUE;
+}

@@ -6,6 +6,7 @@
 #include "connection_lib.h"
 #include "bigfile.h"
 #include "gui_main.h"
+#include "search.h"
 
 #ifdef ENABLE_DATABASE
 
@@ -156,8 +157,19 @@ void hashFinished(int success)
     return;
   }
 
-  databaseStep(vm, NULL, NULL, NULL);
-  databaseFinaliseReport(vm);
+  success = databaseStep(vm, NULL, NULL, NULL) == SQLITE_DONE && success;
+  if (databaseFinaliseReport(vm) == SQLITE_OK && success &&
+      ref->win.viewing == ICON_SEARCH && ref->gnet.searches)
+  {
+    struct search *s = &ref->gnet.search[ref->gnet.selectedsearch];
+    int i;
+    for (i = 0; i < s->results; i++)
+      if (!strcmp(s->array[i].sha1, digest))
+      {
+        searchStatusChanged();
+        break;
+      }
+  }
 
   ref->gui.fileHash.id = -1;
 

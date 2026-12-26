@@ -1,0 +1,46 @@
+#ifndef COCOGNUT_RESULTVIEW_H
+#define COCOGNUT_RESULTVIEW_H
+
+#include "wire.h"
+
+// Individual search result array
+
+struct result
+  {
+    char   *filename;           // The filename as it was sent (UTF-8)
+    char   *localname;          // The same in our alphabet, to display
+    char   *fontname;           // For the UTF-8 font if that shows more, or NULL
+    int    index;               // The index on the host
+    long long size;             // File size in bytes
+    int    ip;                  // IP address in host byte order
+    int    port;                // Port number
+    char   selected;            // Whether it is selected (GUI only)
+    int    speed;               // Speeds (not regularly used)
+    char   info[3];             // P for push, B for busy
+    char   vendor[5];           // 4 byte vendor string (plus NULL)
+    char   flagPush;            // Whether the servent is Push only
+    char   flagBusy;            // Whether the servent is Busy
+    char   iptext[16];          // A textual representation of the IP
+    struct gnet_id serventid;   // 16 byte Gnutella UID
+    char   sha1[WIRE_SHA1];     // Hash of the file, or ""
+    struct tthRoot root;
+    int group;                 // First hit for this hash and size
+    int first, next, count, row; // Scratch indices for the current view
+    char expanded;
+    char hostLabel[32], statusLabel[32], sprite[24];
+  };
+
+struct resultFilter
+  {
+    char name[128], extension[32];
+    long long minimum, maximum; // Bytes, -1 for no maximum
+    int available;
+  };
+
+extern int resultGroup(const struct result *hits, int n, const struct wireHits *host,
+                       const struct wireHit *hit);
+extern int resultRows(struct result *hits, int n, const struct resultFilter *filter,
+                      int group, int sort, int *rows);
+extern int resultSize(const char *text, long long *size, long long empty);
+
+#endif

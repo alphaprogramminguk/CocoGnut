@@ -2,6 +2,7 @@
 
 #include "cocognut.h"
 #include "poll_handler.h"
+#include "desktop.h"
 
 #include "connection_lib.h"
 #include "gui_main.h"
@@ -139,6 +140,25 @@ void transferStatus(int num, int newstatus, int type)
       }
       break;
   }
+}
+
+static void transferBudgets(unsigned int now)
+{
+  int i, readers = 0, writers = 0;
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    struct download *d = &ref->gnet.download[i];
+    if (d->status == STATUS_CONNECTED && !d->preparing &&
+        (d->ranges ? rangesReaders(d->ranges) > 0 : d->binary == BINARY_YES))
+      readers++;
+  }
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    struct upload *u = &ref->gnet.upload[i];
+    if (u->status == STATUS_CONNECTED && u->binary == BINARY_YES)
+      writers++;
+  }
+  bandwidthPoll(now, readers, writers);
 }
 
 void serviceTransfers(int type)
@@ -294,6 +314,7 @@ BOOL poll(event_pollblock *event, void *passed)
 
   // 2. See if any transfers need servicing
 
+  transferBudgets(Time_Monotonic());
   serviceTransfers(ICON_DOWNLOADS);
   serviceTransfers(ICON_UPLOADS);
   downloadCheckPoll();
@@ -319,6 +340,7 @@ BOOL pollEverySecond(int time)
   // 1. Service any queued downloads (retrying)
 
   transferSecondPoll();
+  desktopTick();
 
   // 2. Replace any lost connections, and find more hosts if necessary
 

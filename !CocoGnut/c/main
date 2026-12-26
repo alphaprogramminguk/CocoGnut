@@ -7,8 +7,10 @@
 #include <stdlib.h>
 
 #include "cocognut.h"
+#include "layout.h"
 #include <swis.h>
 #include "main.h"
+#include "magnetio.h"
 
 #include "connection_lib.h"
 #include "setup.h"
@@ -27,10 +29,55 @@
 
 struct reference *ref;
 
-int main()
+#define OWNER_VAR "CocoGnut$Task"
+
+static void releaseTask(void)
+{
+  _swix(OS_SetVarVal, _INR(0,4), OWNER_VAR, 0, -1, 0, 0);
+}
+
+// AcornURI can launch the alias again for a link no handler claimed.
+// No Wimp poll between testing and claiming: even a task still in setup
+// owns the shared state. TaskManager's list can lag behind initialisation.
+static int claimTask(int hasLink)
+{
+  int owner, length, type;
+  _kernel_oserror *error;
+
+  error = _swix(OS_ReadVarVal, _INR(0,4) | _OUT(2) | _OUT(4),
+                OWNER_VAR, &owner, sizeof(owner), 0, 0, &length, &type);
+  if (!error && length == sizeof(owner) && type == 1)
+  {
+    // The Wimp validates both versioned handles even for a zero-byte copy.
+    error = _swix(Wimp_TransferBlock, _INR(0,4), event_taskhandle, 0, owner, 0, 0);
+    if (!error)
+    {
+      if (hasLink)
+        errorReport(0, "CocoGnut is already running. Paste the link into its search box.");
+      return FALSE;
+    }
+    if (error->errnum != 0x298) // Only a dead task can be replaced
+      return FALSE;
+  }
+  else if (!error || error->errnum != 0x124) // Variable not found
+    return FALSE;
+
+  if (_swix(OS_SetVarVal, _INR(0,4), OWNER_VAR, &event_taskhandle,
+            sizeof(event_taskhandle), 0, 1))
+    return FALSE;
+  atexit(releaseTask);
+  return TRUE;
+}
+
+int main(int argc, char **argv)
 {
   icon_handle baricon;
-  int         messageArray[5];
+  int messageArray[] = {
+    0x4AF80, 0x400C9, message_HELPREQUEST, MAGNET_URI_PROCESS,
+    message_CLAIMENTITY, message_DATAREQUEST, message_DATASAVE,
+    message_DATASAVEACK, message_DATALOAD, message_DATALOADACK,
+    message_RAMFETCH, message_RAMTRANSMIT, message_QUIT
+  };
 
   /*
   char        boobear[160];
@@ -42,22 +89,20 @@ int main()
   errorReport(0, "%s", temp);
   */
 
-  // Define ref
-  ref = calloc(1, sizeof(struct reference));
-
-  messageArray[0] = 0x4AF80;
-  messageArray[1] = 0x400C9;
-  messageArray[2] = message_HELPREQUEST;
-  messageArray[3] = message_QUIT;
-  messageArray[4] = 0;
-
   Event_Initialise3("CocoGnut", 310, messageArray);
+  if (!claimTask(argc > 1))
+    return 0;
+
+  freopen("<CocoGnut$Dir>.stdout", "w", stdout);
+  freopen("<CocoGnut$Dir>.stderr", "w", stderr);
+  ref = calloc(1, sizeof(struct reference));
   EventMsg_Initialise();
   Resource_Initialise("Cocognut");
 
   baricon = Icon_BarIcon("!cocognut", iconbar_RIGHT);
 
   setup(baricon);
+  magnetStartup(baricon, argc, argv);
 
   while (!ref->quit)
     Event_PollIdle(5);
@@ -257,6 +302,7 @@ void shutdown(void)
   // First run and Choices errors can exit before saved state is loaded.
   if (ref->gnet.settings.setup)
   {
+    layoutSave();
     saveDownloads();
     saveSearches();
   }

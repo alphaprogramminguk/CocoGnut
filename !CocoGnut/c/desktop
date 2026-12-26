@@ -1,0 +1,160 @@
+#include "cocognut.h"
+#include "desktop.h"
+#include "options.h"
+#include "choices.h"
+#include "details.h"
+#include "layout.h"
+#include "gui_list.h"
+#include "download.h"
+#include "search.h"
+
+char desktopHosts[MAX_DOWNLOADS][16];
+char desktopInfo[MAX_DOWNLOADS][64];
+
+BOOL desktopEvent(event_pollblock *event)
+{
+  int col;
+  if (choicesEvent(event) || detailsEvent(event))
+    return TRUE;
+  if (event->type != event_CLICK)
+    return FALSE;
+  if (searchFilterClick(event) || layoutClick(event))
+    return TRUE;
+  if (ref->win.viewing == ICON_SEARCH &&
+      event->data.mouse.window == ref->win.search_title &&
+      event->data.mouse.button.data.select)
+  {
+    col = layoutColumn(event);
+    if (col >= 0)
+      searchSort(col);
+    return TRUE;
+  }
+  return FALSE;
+}
+
+BOOL desktopDrag(event_pollblock *event, void *handle)
+{
+  return layoutDrag(event);
+}
+
+// The Wimp draws the four row icons. Paint only their bottom edge so that
+// progress never adds another selectable icon or changes row numbering.
+BOOL desktopRedraw(event_pollblock *event, void *handle)
+{
+  window_redrawblock block;
+  BOOL more;
+  int i, left, width, bottom, end;
+  if (ref->win.viewing != ICON_DOWNLOADS ||
+      event->data.openblock.window != ref->win.download)
+    return FALSE;
+  block.window = ref->win.download;
+  width = listTitleXpos(ICON_DOWNLOADS, 4) - listTitleXpos(ICON_DOWNLOADS, 3);
+  if (Wimp_RedrawWindow(&block, &more))
+    return TRUE;
+  while (more)
+  {
+    left = block.rect.min.x - block.scroll.x + listTitleXpos(ICON_DOWNLOADS, 3);
+    for (i = 0; options.progress && i < MAX_DOWNLOADS; i++)
+    {
+      struct download *d = &ref->gnet.download[i];
+      if (d->queued || !d->size ||
+          (d->status != STATUS_CONNECTED && d->status != STATUS_CHECKING))
+        continue;
+      bottom = block.rect.max.y - block.scroll.y - (d->position + 1) * 40;
+      if (bottom > block.cliprect.max.y || bottom + 4 < block.cliprect.min.y)
+        continue;
+      end = width * (unsigned long long)(d->status == STATUS_CHECKING ?
+            d->checked : d->received) / d->size;
+      if (end > 0 && end <= width)
+      {
+        Wimp_SetColour(d->status == STATUS_CHECKING ? 11 : 8);
+        SWI(3, 0, SWI_OS_Plot, 4, left, bottom);
+        SWI(3, 0, SWI_OS_Plot, 101, left + end - 1, bottom + 3);
+      }
+    }
+    if (Wimp_GetRectangle(&block, &more))
+      break;
+  }
+  return TRUE;
+}
+
+static void rateText(char *text, unsigned int rate)
+{
+  if (rate < 1024)
+    sprintf(text, "%uB/s", rate);
+  else if (rate < 1048576)
+    sprintf(text, "%uK/s", rate / 1024);
+  else
+    sprintf(text, "%uM/s", rate / 1048576);
+}
+
+void desktopStatus(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  char speed[16];
+  int active, known;
+  unsigned int rate, seconds, percent;
+  if (d->status != STATUS_CONNECTED || d->queued || d->preparing || !d->size ||
+      (!d->ranges && (d->socket < 0 || !d->accepted)))
+  {
+    strcpy(desktopHosts[num], d->iptext);
+    strcpy(desktopInfo[num], d->info);
+    return;
+  }
+  rate = bandwidthRate(&d->sources.meter);
+  rateText(speed, rate);
+  active = d->ranges ? rangesActive(d->ranges) : 1;
+  known = d->sources.count + !!d->push;
+  if (known < active)
+    known = active;
+  snprintf(desktopHosts[num], 16, "%d/%d %s", active, known, speed);
+  percent = 100ULL * d->received / d->size;
+  if (rate && d->received < d->size && !d->skip)
+  {
+    seconds = 1 + (d->size - d->received - 1) / rate;
+    snprintf(desktopInfo[num], 64, "%u%% ETA %u:%02u", percent,
+             seconds / 60, seconds % 60);
+  }
+  else
+    snprintf(desktopInfo[num], 64, "%u%%", percent);
+}
+
+void desktopTick(void)
+{
+  static char previous[128];
+  char title[128], down[16], up[16];
+  int i;
+  if (!ref->gnet.settings.setup)
+    return;
+  rateText(down, bandwidthRate(bandwidthTotal(BW_DOWN)));
+  rateText(up, bandwidthRate(bandwidthTotal(BW_UP)));
+  snprintf(title, sizeof(title), "CocoGnut %s    Down %s    Up %s", VERSION, down, up);
+  if (strcmp(title, previous))
+  {
+    Window_SetTitle(ref->win.main, title);
+    strcpy(previous, title);
+  }
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    struct download *d = &ref->gnet.download[i];
+    if (options.autoClear && d->status == STATUS_COMPLETED)
+      clearDownload(i);
+    else if (ref->win.viewing == ICON_DOWNLOADS && !d->queued &&
+             (d->status == STATUS_CONNECTED || d->status == STATUS_CHECKING))
+    {
+      desktopStatus(i);
+      Wimp_SetIconState(ref->win.download, d->icon + 2, 0, 0);
+      Window_ForceRedraw(ref->win.download, listTitleXpos(ICON_DOWNLOADS, 3),
+                         -40 * (d->position + 1), listTitleXpos(ICON_DOWNLOADS, 4),
+                         -40 * d->position);
+    }
+  }
+  searchStatusTick();
+  detailsTick();
+}
+
+void desktopRefresh(void)
+{
+  searchStatusChanged();
+  desktopTick();
+}

@@ -9,6 +9,10 @@
 /* 1 valid, 0 ordinary text, -1 malformed or unsupported magnet */
 extern int magnetParse(const char *text, struct magnet *out,
                        char canonical[MAGNET_CANONICAL]);
+extern int magnetFormat(const char *sha1, const struct tthRoot *root,
+                        long long size, char canonical[MAGNET_CANONICAL]);
+/* In-place, with room for a terminator. One link, or an Acorn URI file. */
+extern char *magnetDrop(char *data, int length, int uriFile);
 extern int magnetMatches(const struct magnet *wanted, const struct wireHit *hit);
 extern void magnetQuery(struct wireWriter *w, const struct magnet *wanted);
 /* Direct InetSuite OpenURL payload only; size includes the Wimp header. */

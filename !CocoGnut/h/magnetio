@@ -1,0 +1,5 @@
+#define MAGNET_URI_PROCESS 0x4E382
+
+extern void magnetStartup(icon_handle icon, int argc, char **argv);
+extern void magnetCopyResult(const struct result *result);
+extern BOOL magnetMessage(event_pollblock *event);

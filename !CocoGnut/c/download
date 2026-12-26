@@ -2,6 +2,8 @@
 
 #include "cocognut.h"
 #include "download.h"
+#include "options.h"
+#include "details.h"
 
 #include "poll_handler.h"
 #include "connection_lib.h"
@@ -11,6 +13,7 @@
 #include "gnet_route.h"
 #include "gui_main.h"
 #include "gui_list.h"
+#include "search.h"
 #include "namefont.h"
 #include "bg_file.h"
 #include "bigfile.h"
@@ -318,8 +321,10 @@ void downloadRangesPoll(int num)
   int count = rangesActive(d->ranges);
   struct wireHost fallback;
 
-  enum rangeResult result = rangesPoll(d->ranges, Time_Monotonic(), VERSION, d->sha1,
-                                        d->file, &d->received, &fallback, d->pieces, &d->sources);
+  enum rangeResult result;
+  d->sources.timeout = downloadTimeout(options.timeout);
+  result = rangesPoll(d->ranges, Time_Monotonic(), VERSION, d->sha1,
+                      d->file, &d->received, &fallback, d->pieces, &d->sources);
   if (d->pieces && d->sources.ignoreHints)
     discardTree(d);
   switch (result)
@@ -376,6 +381,8 @@ void downloadStart(int num)
 
   // Initialise flags for use regardless of connection type
 
+  searchStatusChanged();
+  download->paused = FALSE;
   if (download->file != 0)
   {
     bigClose(download->file);
@@ -426,7 +433,7 @@ void downloadStart(int num)
   sourceAdvance(s, hosts, download->ranges ? rangesActive(download->ranges) : 1);
 
   download->peer = hosts[0];
-  if (s->root.present && download->treeAttempts < 3)
+  if (options.tiger && s->root.present && download->treeAttempts < 3)
   {
     download->treeAttempts++;
     download->pieces = piecesStart(hosts[0], Time_Monotonic());
@@ -470,6 +477,11 @@ int downloadOffer(const struct result *result)
 
 void downloadFile(struct result *result)
 {
+  downloadRestore(result, FALSE);
+}
+
+void downloadRestore(struct result *result, int paused)
+{
   int    dlnum = -1, position, i, j, lost;
   char   *c;
   unsigned int sum = 0;
@@ -495,7 +507,7 @@ void downloadFile(struct result *result)
   if (i >= 0)
   {
     download = &ref->gnet.download[i];
-    if (download->status == STATUS_STOPPED)
+    if (!paused && !download->paused && download->status == STATUS_STOPPED)
     {
       decrementDownloads(i);
       download->status = STATUS_RESERVED;
@@ -642,7 +654,39 @@ void downloadFile(struct result *result)
   if (ref->win.viewing == ICON_DOWNLOADS)
     download->icon = createDownloadLine(download, position);
 
-  downloadStart(dlnum);
+  if (paused)
+  {
+    // Show the saved prefix without opening a socket or completing the file.
+    unsigned int extent;
+    if (downloadExtent(download->pathname, &extent) && extent <= download->size)
+      download->received = extent;
+    downloadPause(dlnum);
+  }
+  else
+    downloadStart(dlnum);
+}
+
+void downloadPause(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  if (d->status == STATUS_DOINGSODALL || d->status == STATUS_COMPLETED ||
+      d->status == STATUS_CHECKING || d->status == STATUS_STOPPED || d->paused)
+    return;
+  if (d->queued)
+    setDownloadStatusText(num, "Paused");
+  else
+    downloadCloseConnection(num, "Paused", TRUE);
+  d->paused = d->queued;
+}
+
+void downloadResume(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  if (!d->queued || !d->paused || d->status == STATUS_DOINGSODALL)
+    return;
+  downloadFlipPosition(num);
+  ref->gnet.dl_trying++;
+  downloadStart(num);
 }
 
 void downloadView(void)
@@ -745,6 +789,7 @@ void downloadFlipPosition(int num)
   decrementDownloads(num);
 
   download->queued   = queued;
+  searchStatusChanged();
   download->selected = FALSE;
 
   if (ref->win.viewing == ICON_DOWNLOADS)
@@ -783,8 +828,9 @@ void transferCompleted(int num)
 
   download->status = STATUS_COMPLETED;
 
-  setDownloadStatusText(num, filerActionMove(download->filename_riscos) ?
+  setDownloadStatusText(num, filerActionMove(num) ?
                              "Completed" : "Completed, but not moved");
+  searchStatusChanged();
 }
 
 static void downloadCheckFailed(int num)
@@ -806,6 +852,7 @@ static void downloadCheckFailed(int num)
   }
 
   download->status = STATUS_STOPPED;
+  searchStatusChanged();
   setDownloadStatusText(num, "Wrong contents");
 
   debug(DEBUG_TRANSFER, DEBUG_WARNING, "Hash is wrong: %s\n",
@@ -1010,6 +1057,7 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
 
   if (download->status == STATUS_COMPLETED)
     return;
+  download->paused = FALSE;
   releaseSockets(download);
   discardTree(download);
 
@@ -1050,6 +1098,7 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
       decrementDownloads(num);
 
       download->status = STATUS_STOPPED;
+      searchStatusChanged();
       ref->gnet.dl_stopped++;
     }
   }
@@ -1254,6 +1303,7 @@ void downloadHeadersReceived(int num)
   }
 
   download->bodyBytes = 0;
+  download->limited = FALSE;
   download->binary = BINARY_YES;
   timeoutReset(ICON_DOWNLOADS, num);
 }
@@ -1275,6 +1325,7 @@ void clearDownload(int num)
 
   // If the download is in progress, we wish to close the connection
 
+  detailsForget(num);
   releaseSockets(download);
   discardTree(download);
 
@@ -1287,18 +1338,23 @@ void clearDownload(int num)
 
   decrementDownloads(num);
 
-  if (download->queued)
+  // Auto-clear also runs when these pane handles are no longer valid.
+  if (ref->win.viewing == ICON_DOWNLOADS)
   {
-    GUIlistRemoveRow(num, ICON_DOWNLOADS + 256);
-    checkWindowHeight(ref->win.downqueue, ref->gnet.dl_queued * 40);
-  }
-  else
-  {
-    GUIlistRemoveRow(num, ICON_DOWNLOADS);
-    checkWindowHeight(ref->win.download, activeDownloads() * 40);
+    if (download->queued)
+    {
+      GUIlistRemoveRow(num, ICON_DOWNLOADS + 256);
+      checkWindowHeight(ref->win.downqueue, ref->gnet.dl_queued * 40);
+    }
+    else
+    {
+      GUIlistRemoveRow(num, ICON_DOWNLOADS);
+      checkWindowHeight(ref->win.download, activeDownloads() * 40);
+    }
   }
 
   download->status = STATUS_DOINGSODALL;
+  searchStatusChanged();
   updateStatusIcons(DOWNLOADS);
 
   // Free malloc'd variables
@@ -1308,6 +1364,7 @@ void clearDownload(int num)
   free(download->fontname);
   free(download->filename_riscos);
   free(download->pathname);
+  free(download->destination);
 }
 
 void downloadGIVReceived(int num, char *line)
@@ -1406,6 +1463,7 @@ void queuePoll(void)
     download = &ref->gnet.download[i];
 
     if (download->status != STATUS_DOINGSODALL &&
+        !download->paused &&
         download->queued == TRUE &&
         download->retry  <= time)
     {

@@ -329,6 +329,8 @@ int newUpload(int index, int ip)
   else
     upload->rangeTo   = upload->file->size;     // Default
   upload->currPos   = 0;
+  memset(&upload->meter, 0, sizeof(upload->meter));
+  upload->limited   = FALSE;
   upload->handle    = 0;
   upload->socket    = -1;
   upload->binary    = BINARY_INIT;
@@ -639,7 +641,7 @@ void uploadPoll(int num)
   // Poll for an upload in the BINARY state - used to send more data if
   // possible
 
-  int           sent;
+  int           sent, grant, wanted;
   unsigned int  total;
   struct upload *upload;
 
@@ -663,9 +665,13 @@ void uploadPoll(int num)
 
   if (upload->currPos < total)
   {
-    sent = transferSendData(num, &upload->buf[upload->bufPos],
-                            upload->bufSize - upload->bufPos,
-                            ICON_UPLOADS, TRUE);
+    upload->timeout += bandwidthWait(upload->limited);
+    wanted = upload->bufSize - upload->bufPos;
+    grant = bandwidthGrant(BW_UP, wanted);
+    if (!grant)
+      return;
+    sent = transferSendData(num, &upload->buf[upload->bufPos], grant, ICON_UPLOADS, TRUE);
+    upload->limited = grant < wanted && sent == grant;
 
     // Nothing was sent, or we got an error and the connection has already
     // been closed for us
@@ -673,6 +679,7 @@ void uploadPoll(int num)
     if (sent <= 0)
       return;
 
+    bandwidthUsed(BW_UP, &upload->meter, NULL, sent);
     upload->currPos += sent;
     upload->bufPos  += sent;
 

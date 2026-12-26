@@ -77,6 +77,23 @@ int main(void)
   buf[0] = 0;
   assert(!magnetInline(buf, 256));
   assert(!magnetInline("https://url", 32));
+  assert(magnetFormat(SHA, NULL, 4294967295LL, saved));
+  assert(!strcmp(saved, LINK "&xl=4294967295"));
+  assert(!magnetFormat("*", NULL, 1, saved));
+  assert(!magnetFormat(SHA, NULL, -2, saved));
+  assert(magnetParse(BP, &m, saved) == 1);
+  assert(magnetFormat(m.sha1, &m.root, 0, again) && !strcmp(again, BP "&xl=0"));
+  strcpy(buf, "# comment\r\nURI\r100\n" BP "\r\nTitle\n");
+  assert(!strcmp(magnetDrop(buf, strlen(buf), 1), BP));
+  strcpy(buf, LINK "\r\n");
+  assert(!strcmp(magnetDrop(buf, strlen(buf), 0), LINK));
+  strcpy(buf, LINK "\n" BP);
+  assert(!magnetDrop(buf, strlen(buf), 0));
+  strcpy(buf, "URI\n101\n" LINK);
+  assert(!magnetDrop(buf, strlen(buf), 1));
+  strcpy(buf, LINK);
+  assert(!magnetDrop(buf, sizeof(LINK), 0));
+  assert(!magnetDrop(buf, -1, 0) && !magnetDrop(buf, MAGNET_MAX + 1, 1));
   puts("Magnet tests OK");
   return 0;
 }

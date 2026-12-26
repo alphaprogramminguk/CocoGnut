@@ -1,0 +1,146 @@
+// The view contains indices only. The download code needs every original hit.
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <limits.h>
+#include "resultview.h"
+
+// Find the group during duplicate detection. No hash means a standalone row.
+int resultGroup(const struct result *hits, int n, const struct wireHits *host,
+                const struct wireHit *hit)
+{
+  int i, group = n;
+  for (i = 0; i < n; i++)
+  {
+    const struct result *r = hits + i;
+    if (r->size != hit->size)
+      continue;
+    if (hit->sha1[0] && !strcmp(r->sha1, hit->sha1))
+      group = r->group;
+    if (r->ip == host->ip && r->port == host->port &&
+        r->index == (int)hit->index && !strcmp(r->filename, hit->name))
+      return -1;
+  }
+  return group;
+}
+
+int resultSize(const char *text, long long *size, long long empty)
+{
+  long long n = 0;
+  if (!*text)
+  {
+    *size = empty;
+    return 1;
+  }
+  while (*text)
+  {
+    int d = *text++ - '0';
+    if (d < 0 || d > 9 || n > (LLONG_MAX - d) / 10)
+      return 0;
+    n = n * 10 + d;
+  }
+  *size = n;
+  return 1;
+}
+
+static int matches(const struct result *r, const struct resultFilter *f)
+{
+  const char *p, *ext = f->extension;
+  if (r->size < f->minimum || (f->maximum >= 0 && r->size > f->maximum) ||
+      (f->available && (r->flagPush || r->flagBusy)))
+    return 0;
+  if (*ext)
+  {
+    p = strrchr(r->filename, '.');
+    if (!p || strcasecmp(p + 1, ext + (*ext == '.')))
+      return 0;
+  }
+  if (*f->name)
+  {
+    size_t len = strlen(f->name);
+    for (p = r->localname; *p; p++)
+      if (!strncasecmp(p, f->name, len))
+        return 1;
+    return 0;
+  }
+  return 1;
+}
+
+// qsort has no context argument. Only used during the synchronous rebuild.
+static struct result *table;
+static int order;
+
+static int compare(const void *left, const void *right)
+{
+  int i = *(const int *)left, j = *(const int *)right;
+  const struct result *a = table + i, *b = table + j;
+  int diff = 0;
+  switch (abs(order))
+  {
+    case 1: diff = strcasecmp(a->localname, b->localname); break;
+    case 2: diff = (a->size > b->size) - (a->size < b->size); break;
+    case 3:
+      diff = a->count - b->count;
+      if (!diff)
+        diff = memcmp(&a->ip, &b->ip, sizeof(a->ip));
+      break;
+    case 4: diff = strcmp(a->statusLabel, b->statusLabel); break;
+  }
+  if (!diff)
+    return i - j;
+  return (diff > 0) == (order > 0) ? 1 : -1;
+}
+
+int resultRows(struct result *hits, int n, const struct resultFilter *filter,
+               int group, int sort, int *rows)
+{
+  int i, heads = 0, total = 0;
+  for (i = 0; i < n; i++)
+  {
+    struct result *r = hits + i;
+    struct result *key = hits + (group ? r->group : i);
+    r->first = r->row = -1;
+    r->count = 0;
+    if (!matches(r, filter))
+    {
+      r->selected = 0;
+      continue;
+    }
+    if (key->first < 0)
+    {
+      key->first = i;
+      rows[heads++] = i;
+      total++;
+    }
+    else if (key->expanded)
+      total++;
+    else
+      r->selected = 0;
+    // Link backwards, so the sorted head list can expand in place.
+    r->next = key->next;
+    key->next = i;
+    hits[key->first].count++;
+  }
+  if (sort)
+  {
+    table = hits;
+    order = sort;
+    qsort(rows, heads, sizeof(*rows), compare);
+  }
+  i = total;
+  while (heads)
+  {
+    int head = rows[--heads];
+    struct result *key = hits + (group ? hits[head].group : head);
+    int last = key->expanded ? key->next : head;
+    while (last != head)
+    {
+      hits[last].row = --i;
+      rows[i] = last;
+      last = hits[last].next;
+    }
+    hits[head].row = --i;
+    rows[i] = head;
+  }
+  return total;
+}

@@ -10,7 +10,8 @@ objs =  o.bigfile o.charset o.namefont o.connection_lib o.download o.gnet_con_in
         o.filestore o.upload o.transfer o.upgrade o.queryqueue \
 	o.statesave o.timeout o.debug o.gnet_core o.security o.help \
 	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor \
-	o.ranges o.tth o.thex o.pieces o.magnet
+	o.ranges o.tth o.thex o.pieces o.magnet o.magnetio o.bandwidth \
+	o.options o.choices o.layout o.resultview o.details o.desktop
 
 # Compile options:
 #linkopts	= -mlibscl Desk:^.o.Desk -o !RunImage
@@ -65,6 +66,30 @@ o.connection_lib:	c.connection_lib
 
 o.download:	c.download
 		gcc $(compileropts) $(warnopts) -c -o download.o c.download
+
+o.desktop:	c.desktop
+		gcc $(compileropts) $(warnopts) -c -o desktop.o c.desktop
+
+o.details:	c.details
+		gcc $(compileropts) $(warnopts) -c -o details.o c.details
+
+o.layout:	c.layout
+		gcc $(compileropts) $(warnopts) -c -o layout.o c.layout
+
+o.resultview:	c.resultview
+		gcc $(compileropts) $(warnopts) -c -o resultview.o c.resultview
+
+o.choices:	c.choices
+		gcc $(compileropts) $(warnopts) -c -o choices.o c.choices
+
+o.options:	c.options
+		gcc $(compileropts) $(warnopts) -c -o options.o c.options
+
+o.bandwidth:	c.bandwidth
+		gcc $(compileropts) $(warnopts) -c -o bandwidth.o c.bandwidth
+
+o.magnetio:	c.magnetio
+		gcc $(compileropts) $(warnopts) -c -o magnetio.o c.magnetio
 
 o.magnet:	c.magnet
 		gcc $(compileropts) $(warnopts) -c -o magnet.o c.magnet

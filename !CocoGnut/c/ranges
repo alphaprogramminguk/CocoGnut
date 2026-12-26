@@ -44,6 +44,7 @@ int sourceMatchRoot(struct sources *s, const struct tthRoot *offer)
 void sourceAdd(struct sources *s, int ip, int port, int busy)
 {
   int i;
+  struct meter stats = {0};
 
   if (!wirePublicAddress(ip, port))
     return;
@@ -53,7 +54,9 @@ void sourceAdd(struct sources *s, int ip, int port, int busy)
 
   if (i < s->ready || (busy && i < s->count) || s->ready == MAX_CANDIDATES)
     return;
-  if (i == MAX_CANDIDATES)
+  if (i < s->count)
+    stats = s->stats[i];
+  else if (i == MAX_CANDIDATES)
   {
     if (busy)
       return;
@@ -65,11 +68,33 @@ void sourceAdd(struct sources *s, int ip, int port, int busy)
   if (!busy)
   {
     if (i != s->ready)
+    {
       s->host[i] = s->host[s->ready];
+      s->stats[i] = s->stats[s->ready];
+    }
     i = s->ready++;
   }
   s->host[i].ip = ip;
   s->host[i].port = port;
+  s->stats[i] = stats;
+}
+
+void sourceReceived(struct sources *s, int ip, int length)
+{
+  int i;
+  struct meter *peer = NULL;
+  if (s)
+  {
+    for (i = 0; i < s->count; i++)
+      if (s->host[i].ip == ip)
+      {
+        peer = &s->stats[i];
+        break;
+      }
+    if (!ip)
+      peer = &s->push;
+  }
+  bandwidthUsed(BW_DOWN, s ? &s->meter : NULL, peer, length);
 }
 
 int sourceSelect(const struct sources *s, const int *used, int count,
@@ -118,11 +143,12 @@ struct worker
   int socket;
   enum { IDLE, CONNECT, REPLY, HEADERS, BODY, FAILED, WHOLE } phase;
   unsigned int deadline, bytes, progress;
-  int range, length;
+  int range, length, limited;
 };
 
 struct ranges
 {
+  struct shares split;
   struct chunk chunks[MAX_SOURCES];
   struct worker workers[MAX_SOURCES];
   unsigned int size, next;
@@ -219,13 +245,40 @@ int rangesReserved(const struct ranges *r, int *ips)
   return n;
 }
 
-int rangesActive(const struct ranges *r)
+int rangesPeers(const struct ranges *r, struct wireHost *out)
 {
   int i, n = 0;
   for (i = 0; i < r->count; i++)
     if (r->workers[i].phase != FAILED && r->workers[i].phase != WHOLE)
+    {
+      if (out)
+        out[n] = r->workers[i].host;
+      n++;
+    }
+  return n;
+}
+
+int rangesActive(const struct ranges *r)
+{
+  return rangesPeers(r, NULL);
+}
+
+int rangesReaders(const struct ranges *r)
+{
+  int i, n = 0;
+  for (i = 0; i < r->count; i++)
+    if (r->workers[i].phase == BODY)
       n++;
   return n;
+}
+
+unsigned int rangesOffset(const struct ranges *r, int ip)
+{
+  int i;
+  for (i = 0; i < r->count; i++)
+    if (r->workers[i].host.ip == ip && r->workers[i].chunk)
+      return r->workers[i].chunk->start + r->workers[i].bytes;
+  return UINT_MAX;
 }
 
 static int number(const char **p, unsigned int expected)
@@ -283,8 +336,11 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
   struct wireWriter request;
   struct chunk *c = w->chunk;
   const unsigned char *ip = (const unsigned char *)&w->host.ip;
-  int state, length;
+  int state, length, grant;
+  unsigned int timeout = sources && sources->timeout ? sources->timeout : TIMEOUT_TRANS_DATA;
 
+  if (w->phase == BODY)
+    w->deadline += bandwidthWait(w->limited);
   if ((int)(now - w->deadline) >= 0)
     return 0;
   if (w->phase == CONNECT)
@@ -304,15 +360,20 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
   }
   if (w->phase == BODY)
   {
-    length = socketReadData(w->socket, buf, sizeof(buf));
+    grant = bandwidthNext(&r->split);
+    if (!grant)
+      return 1;
+    length = socketReadData(w->socket, buf, grant);
+    w->limited = length == grant && grant < (int)sizeof(buf);
     if (length <= 0)
       return length == 0 && !socketClosed(w->socket);
+    sourceReceived(sources, w->host.ip, length);
     if ((unsigned int)length > c->end - c->start - w->bytes)
       return 0;
     memcpy(c->data + w->bytes, buf, length);
     w->bytes += length;
     if (downloadProgress(&w->progress, length))
-      w->deadline = now + TIMEOUT_TRANS_DATA;
+      w->deadline = now + timeout;
     if (w->bytes == c->end - c->start)
       c->state = READY;
     return 1;
@@ -344,7 +405,8 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
   if (buf[0])
     return header(w, buf, r->size, hash, sources);
   w->phase = BODY;
-  w->deadline = now + TIMEOUT_TRANS_DATA;
+  w->limited = 0;
+  w->deadline = now + timeout;
   return w->range && w->length;
 }
 
@@ -356,6 +418,10 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
   int i, j, ok, healthy = 0, active = 0;
   struct worker *w, *whole = NULL;
   struct chunk *c;
+  int readers = rangesReaders(r);
+
+  if (readers)
+    bandwidthSplit(&r->split, bandwidthGrant(BW_DOWN, readers * 8192), readers);
 
   for (i = 0; i < r->count; i++)
   {

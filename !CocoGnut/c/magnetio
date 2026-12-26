@@ -1,0 +1,343 @@
+// Wimp transfers carry only an exact search, never a download instruction.
+#include "cocognut.h"
+#include <swis.h>
+#undef Wimp_SendMessage
+#undef Wimp_TransferBlock
+#include "magnetio.h"
+#include "magnet.h"
+#include "search.h"
+#include "database.h"
+#include "bigfile.h"
+
+#define TEXT_FILE 0xFFF
+#define URI_FILE 0xF91
+#define CLIPBOARD 4
+
+static icon_handle barIcon;
+static char clipboard[MAGNET_CANONICAL];
+static unsigned int offer, fetchStarted;
+static task_handle receiver;
+static int sent, dropType;
+
+// Expiry stops the search, not the sender's outstanding right to write.
+// Keep one spare buffer and refuse further drops if both are still lent.
+static struct ramDrop
+{
+  unsigned int fetch;
+  task_handle source;
+  char data[MAGNET_MAX + 1];
+} drops[2], *active;
+
+void magnetStartup(icon_handle icon, int argc, char **argv)
+{
+  barIcon = icon;
+  if (argc > 1 && (argc != 2 || !openMagnet(argv[1])))
+    errorReport(0, "Expected one SHA-1 or bitprint magnet link and a free search slot.");
+}
+
+static void copyLink(const char *link)
+{
+  message_block claim;
+  memset(&claim, 0, sizeof(claim));
+  claim.header.action = message_CLAIMENTITY;
+  claim.header.size = 24;
+  claim.data.words[0] = CLIPBOARD;
+  if (Wimp_SendMessage(event_USERMESSAGE, &claim, 0, 0))
+  {
+    errorReport(0, "Could not claim the clipboard.");
+    return;
+  }
+  offer = 0;
+  strcpy(clipboard, link);
+}
+
+void magnetCopyResult(const struct result *result)
+{
+  char link[MAGNET_CANONICAL];
+  if (!result || !magnetFormat(result->sha1, &result->root, result->size, link))
+    errorReport(0, "This result has no usable SHA-1 hash.");
+  else
+    copyLink(link);
+}
+
+// 1 ready, -1 indexed but not ready, 0 not shared. Never hash the drop.
+static int sharedLink(const char *path, char *link)
+{
+  char dir[212], name[212], canonical[212], *escapedName = NULL;
+  const char *leaf = strrchr(path, '.'), **row;
+  sqlite_vm *vm;
+  int columns, spare, found = 0;
+
+  if (!leaf || leaf == path || !leaf[1])
+    return 0;
+  memcpy(dir, path, leaf - path);
+  dir[leaf - path] = 0;
+  convertFilenameROS(leaf + 1, name, FALSE);
+  if (!databaseEscape(name, &escapedName) &&
+      databaseQueryReportPrintf("SELECT file.sha1,file.size,dir.location FROM file,dir "
+        "WHERE file.dir=dir.ID AND file.found=1 AND file.filename='%s'",
+        &vm, escapedName) == SQLITE_OK)
+  {
+    while (databaseStep(vm, &columns, &row, NULL) == SQLITE_ROW)
+    {
+      // Shares may use path variables. Resolve only the indexed directory.
+      if (row[0] && row[1] && row[2] &&
+          (!strcmp(dir, row[2]) ||
+           (!_swix(OS_FSControl, _INR(0,5) | _OUT(5), 37, row[2], canonical,
+                   0, 0, sizeof(canonical), &spare) && spare > 0 &&
+            !strcmp(dir, canonical))))
+      {
+        found = magnetFormat(row[0], NULL, strtoul(row[1], NULL, 10), link) ? 1 : -1;
+        break;
+      }
+    }
+    databaseFinaliseReport(vm);
+  }
+  free(escapedName);
+  return found;
+}
+
+static int reply(message_block *msg, int action, int size, int recorded)
+{
+  msg->header.action = action;
+  msg->header.size = size;
+  msg->header.yourref = msg->header.myref;
+  return !Wimp_SendMessage(recorded ? event_USERMESSAGERECORDED : event_USERMESSAGE,
+                           msg, msg->header.sender, 0);
+}
+
+static int paste(message_block *msg)
+{
+  int i, end = (msg->header.size - 20) / 4;
+  int *words = msg->data.words;
+  if (!clipboard[0] || end < 6 || !(words[4] & CLIPBOARD))
+    return FALSE;
+  for (i = 5; i < end && words[i] != -1 && words[i] != TEXT_FILE; i++)
+    ;
+  if (i == end || (i > 5 && words[i] == -1))
+    return FALSE;
+  receiver = msg->header.sender;
+  sent = offer = 0;
+  msg->data.datasave.estsize = strlen(clipboard);
+  msg->data.datasave.filetype = TEXT_FILE;
+  strcpy(msg->data.datasave.leafname, "Magnet");
+  if (reply(msg, message_DATASAVE, 52, TRUE))
+    offer = msg->header.myref;
+  return TRUE;
+}
+
+static int sendClipboard(message_block *msg)
+{
+  int length = strlen(clipboard) - sent;
+  int room = msg->data.ramfetch.buffsize;
+  offer = 0;
+  if (msg->header.action == message_RAMFETCH)
+  {
+    if (msg->header.size != 28 || room <= 0)
+      return FALSE;
+    if (length > room)
+      length = room;
+    if (length && Wimp_TransferBlock(event_taskhandle, clipboard + sent, receiver,
+                                    msg->data.ramfetch.buffer, length))
+      return FALSE;
+    sent += length;
+    msg->data.ramtransmit.byteswritten = length;
+    if (reply(msg, message_RAMTRANSMIT, 28, length == room) && length == room)
+      offer = msg->header.myref;
+    return TRUE;
+  }
+  // Older paste clients use the desktop scrap file. Never write to a
+  // destination supplied by the requester.
+  if (sent || msg->header.size < 44 + sizeof("<Wimp$Scrap>") ||
+      msg->data.datasaveack.estsize != -1 ||
+      strcasecmp(msg->data.datasaveack.filename, "<Wimp$Scrap>") ||
+      _swix(OS_File, _INR(0,2) | _INR(4,5), 10, "<Wimp$Scrap>", TEXT_FILE,
+            clipboard, clipboard + length))
+    return FALSE;
+  msg->data.dataload.size = length;
+  msg->data.dataload.filetype = TEXT_FILE;
+  return reply(msg, message_DATALOAD, msg->header.size, TRUE);
+}
+
+static void openDrop(char *data, int length, int type)
+{
+  char *link = magnetDrop(data, length, type == URI_FILE);
+  if (!link || !openMagnet(link))
+    errorReport(0, "Could not open this magnet. Check the link and the number of open searches.");
+}
+
+static int fileDrop(message_block *msg)
+{
+  const char *path = msg->data.dataload.filename;
+  int type = msg->data.dataload.filetype, file, length, i;
+  char link[MAGNET_CANONICAL], saved[MAGNET_MAX + 1];
+  int shared = 0;
+  os_error question;
+
+  if (msg->data.dataload.window == -2 && msg->data.dataload.icon == barIcon)
+    shared = sharedLink(path, link);
+  if (shared > 0)
+    copyLink(link);
+  else if (shared < 0)
+    errorReport(0, "This shared file has no SHA-1 hash yet. Try again after hashing finishes.");
+  else if (type == TEXT_FILE || type == URI_FILE)
+  {
+    // DataLoad is a message, not proof of a Filer drag. Require explicit
+    // consent for the exact native path before touching the filing system.
+    if (!strstr(path, ".$.") && !strstr(path, ":$."))
+      return FALSE;
+    if (strpbrk(path, "<>*#|^\"\\"))
+      return FALSE;
+    for (i = 0; path[i]; i++)
+      if ((unsigned char)path[i] < 33 || path[i] == 127)
+        return FALSE;
+    question.errnum = 0;
+    snprintf(question.errmess, sizeof(question.errmess), "Read a magnet link from %s?", path);
+    if (Wimp_ReportErrorR(&question, 7, event_taskname) == 1)
+    {
+      file = bigOpen(path, BIG_READ);
+      length = file ? bigRead(file, saved, sizeof(saved), 0) : -1;
+      if (file && !bigClose(file))
+        length = -1;
+      openDrop(saved, length, type);
+    }
+  }
+  else
+    errorReport(0, "Drop an indexed shared file with a completed SHA-1 hash on the icon bar.");
+  return reply(msg, message_DATALOADACK, msg->header.size, FALSE);
+}
+
+static int processURI(message_block *msg)
+{
+  char *name, canonical[MAGNET_CANONICAL];
+  const char *text;
+  struct magnet wanted;
+  unsigned int handle = msg->data.words[2];
+  unsigned int base, bytes;
+  int length;
+
+  // AcornURI's RequestURI checks a guard word via the supplied handle.
+  // Reject unrelated senders and invalid addresses before calling it.
+  // Size-only RequestURI does not set Action_Claimed. Check AcornURI's
+  // inline string layout and bounds rather than trusting a message pointer
+  // or a full RequestURI (which uses strcpy even for a forged length).
+  if (msg->header.size != 32 || (msg->data.words[0] & ~1) ||
+      _swix(SWI_TaskManager_TaskNameFromHandle, _IN(0) | _OUT(0),
+            msg->header.sender, &name) || !name || strcmp(name, "AcornURI") ||
+      (handle & 3) ||
+      _swix(OS_ReadDynamicArea, _IN(0) | _OUTR(0,1), 1, &base, &bytes) ||
+      bytes < 32 || handle - base > bytes - 32 ||
+      (unsigned int)msg->data.words[1] != handle + 28 ||
+      _swix(0x4E382, _INR(0,3) | _OUT(2), 0, 0, 0, handle, &length) ||
+      length < 9 || length > MAGNET_MAX + 1 ||
+      (unsigned int)length > bytes - (handle - base) - 28)
+    return FALSE;
+  text = (const char *)(handle + 28);
+  if (memchr(text, 0, length) != text + length - 1 ||
+      magnetParse(text, &wanted, canonical) != 1 ||
+      (!msg->data.words[0] && !openMagnet(canonical)))
+    return FALSE;
+  return reply(msg, 0x4E384, 32, FALSE);
+}
+
+static int startDrop(message_block *msg, int type)
+{
+  struct ramDrop *slot;
+  os_error *error;
+
+  if (active || (type != TEXT_FILE && type != URI_FILE))
+    return FALSE;
+  for (slot = drops; slot < drops + 2; slot++)
+  {
+    if (!slot->fetch)
+      break;
+    // As in claimTask, only a definitely dead task releases its slot.
+    error = Wimp_TransferBlock(event_taskhandle, NULL, slot->source, NULL, 0);
+    if (error && error->errnum == 0x298)
+      break;
+  }
+  if (slot == drops + 2)
+    return FALSE;
+  memset(slot, 0, sizeof(*slot));
+  slot->source = msg->header.sender;
+  msg->data.ramfetch.buffer = slot->data;
+  msg->data.ramfetch.buffsize = sizeof(slot->data);
+  if (!reply(msg, message_RAMFETCH, 28, TRUE))
+    return FALSE;
+  slot->fetch = msg->header.myref;
+  active = slot;
+  dropType = type;
+  fetchStarted = Time_Monotonic();
+  return TRUE;
+}
+
+static int finishDrop(message_block *msg, int bounce)
+{
+  struct ramDrop *slot;
+  if (msg->header.size != 28)
+    return FALSE;
+  for (slot = drops; slot < drops + 2; slot++)
+  {
+    if (!slot->fetch || msg->data.ramfetch.buffer != slot->data)
+      continue;
+    if (bounce ? (msg->header.myref != slot->fetch || msg->header.sender != event_taskhandle)
+               : (msg->header.yourref != slot->fetch || msg->header.sender != slot->source))
+      return FALSE;
+    slot->fetch = 0;
+    if (slot == active)
+    {
+      active = NULL;
+      if (bounce)
+        errorReport(0, "This sender cannot transfer text in memory. Drop a saved link instead.");
+      else
+        openDrop(slot->data, msg->data.ramtransmit.byteswritten, dropType);
+    }
+    return TRUE;
+  }
+  return FALSE;
+}
+
+BOOL magnetMessage(event_pollblock *event)
+{
+  message_block msg = event->data.message;
+  unsigned int size = msg.header.size;
+  int action = msg.header.action, window, type;
+
+  if (active && Time_Monotonic() - fetchStarted >= 3000u)
+    active = NULL;
+  if (event->type == event_USERMESSAGEACK)
+    return action == message_RAMFETCH && finishDrop(&msg, TRUE);
+  if (size < 20 || size > 256 || (size & 3) || !msg.header.sender)
+    return FALSE;
+  if (action == MAGNET_URI_PROCESS && event->type == event_USERMESSAGERECORDED)
+    return processURI(&msg);
+  if (action == message_CLAIMENTITY && size >= 24 &&
+      msg.header.sender != event_taskhandle && (msg.data.words[0] & CLIPBOARD))
+  {
+    clipboard[0] = 0;
+    offer = 0;
+    return TRUE;
+  }
+  if (action == message_DATAREQUEST)
+    return paste(&msg);
+  if (action == message_RAMTRANSMIT)
+    return finishDrop(&msg, FALSE);
+  if (action == message_DATASAVEACK || action == message_DATALOAD || action == message_DATASAVE)
+  {
+    if (size < 48 || !memchr(msg.data.dataload.filename, 0, size - 44))
+      return FALSE;
+  }
+  if (action == message_DATASAVEACK || action == message_RAMFETCH)
+    return offer && msg.header.yourref == offer && msg.header.sender == receiver &&
+           sendClipboard(&msg);
+  if ((action != message_DATALOAD && action != message_DATASAVE) || msg.header.yourref)
+    return FALSE;
+  window = msg.data.dataload.window;
+  type = msg.data.dataload.filetype;
+  if (window != ref->win.main && window != ref->win.search &&
+      !(window == -2 && msg.data.dataload.icon == barIcon))
+    return FALSE;
+  if (action == message_DATALOAD)
+    return fileDrop(&msg);
+  return startDrop(&msg, type);
+}

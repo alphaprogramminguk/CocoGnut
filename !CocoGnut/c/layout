@@ -1,0 +1,457 @@
+/* Main window and Pane2 geometry, in OS units. */
+#include <stdio.h>
+#ifndef LAYOUT_TEST
+#include "cocognut.h"
+#include "options.h"
+#include "layout.h"
+#include "gui_list.h"
+#include "gui_main.h"
+#include "gnet_main.h"
+#endif
+
+#define LEFT 248
+#define MARGIN (LEFT + 48)
+#define LIMIT 16384
+#define LAYOUT_FILE "<Choices$Write>.CocoGnut.Window"
+
+/* The first column takes the spare width. Keep preferences separate from
+   the temporary widths used on a smaller screen. */
+static struct geometry {
+  int version, x, top, width, height;
+  int right[3][3];
+} box = {1, 32, LIMIT, 1664, 1040,
+         {{96, 300, 324}, {120, 250, 210}, {120, 250, 300}}};
+static const int minimum[] = {176, 80, 120, 120};
+static int edges[3][5];
+
+static int clamp(int n, int low, int high)
+{
+  return n < low ? low : n > high ? high : n;
+}
+
+static void restore(FILE *file)
+{
+  struct geometry saved;
+  int i, j;
+  if (fread(&saved, sizeof saved, 1, file) != 1 || saved.version != 1)
+    return;
+  for (i = 0; i < 3; i++)
+    for (j = 0; j < 3; j++)
+      if (saved.right[i][j] < minimum[j+1] || saved.right[i][j] > LIMIT)
+        return;
+  box = saved;
+}
+
+static void fit(int screenWidth, int screenHeight)
+{
+  int w = clamp(screenWidth - 8, 960, LIMIT);
+  int h = clamp(screenHeight - 48, 448, LIMIT);
+  box.width = clamp(box.width, 960, w);
+  box.height = clamp(box.height, 448, h);
+  box.x = clamp(box.x, 4, 4 + w - box.width);
+  box.top = clamp(box.top, box.height, h);
+}
+
+static void columns(void)
+{
+  int i, j, extra, room, size;
+  for (i = 0; i < 3; i++)
+  {
+    edges[i][4] = box.width - MARGIN;
+    room = edges[i][4] - minimum[0];
+    extra = 0;
+    for (j = 1; j <= 3; j++)
+    {
+      room -= minimum[j];
+      extra += box.right[i][j-1] - minimum[j];
+    }
+    for (j = 3; j > 0; j--)
+    {
+      size = box.right[i][j-1];
+      if (extra > room)
+        size = minimum[j] + (size - minimum[j]) * room / extra;
+      edges[i][j] = edges[i][j+1] - (size & ~1);
+    }
+  }
+}
+
+static void moveEdge(int group, int index, int x)
+{
+  int i, *edge = edges[group];
+  edge[index] = clamp(x & ~1, edge[index-1] + minimum[index-1],
+                      edge[index+1] - minimum[index]);
+  for (i = 1; i <= 3; i++)
+    box.right[group][i-1] = edge[i+1] - edge[i];
+}
+
+int layoutWidth(void) { return box.width; }
+int layoutHeight(void) { return box.height; }
+int layoutSearchRows(void) { return (box.height - 188) / 40 + 2; }
+
+static int queueHeight(int upload)
+{
+  return upload ? 100 : ((box.height - 180) / 2) & ~1;
+}
+
+/* The Wimp centres sidelogo (346 pixels at 90 dpi) without clipping it.
+   Leave eight units below Statistics and above the status strip. */
+#define LOGO_HEIGHT 692
+static int logoBottom(void)
+{
+  int spare = box.height - 288 - 72 - LOGO_HEIGHT;
+  return spare < 0 ? 0 : -288 - LOGO_HEIGHT - spare/2;
+}
+
+#ifndef LAYOUT_TEST
+static struct pane {
+  window_handle win;
+  int height, content, title;
+} panes[4];
+static int count, initialised, pressed, dragging, origin;
+
+static int group(int type)
+{
+  switch (type & 255)
+  {
+    case ICON_GNUTELLANET: return 0;
+    case ICON_SEARCH: return 1;
+    default: return 2;
+  }
+}
+
+int layoutEdge(int type, int index)
+{
+  return index >= 0 && index <= 4 ? edges[group(type)][index] : -1;
+}
+
+void layoutSave(void)
+{
+  FILE *file;
+  if (!initialised || !options.rememberWindow)
+    return;
+  file = fopen(LAYOUT_FILE, "wb");
+  if (file)
+  {
+    int ok = fwrite(&box, sizeof box, 1, file) == 1;
+    if (fclose(file) || !ok)
+      remove(LAYOUT_FILE);
+  }
+}
+
+void layoutRemove(void)
+{
+  pressed = dragging = 0;
+  while (count)
+    Pane2_DeletePane(ref->win.main, count--);
+}
+
+static void resizeIcon(window_handle win, int icon, int x, int y, int w, int h)
+{
+  E(SWI(6, 0, SWI_Wimp_ResizeIcon, win, icon, x, y, x+w, y+h));
+}
+
+static void spinner(int icon, int x, int y)
+{
+  resizeIcon(ref->win.main, icon, x, y, 64, 56);
+  resizeIcon(ref->win.main, icon+1, x+72, y+28, 32, 32);
+  resizeIcon(ref->win.main, icon+2, x+72, y-4, 32, 32);
+}
+
+static void controls(void)
+{
+  int i, y = 72 - box.height, end = box.width - 12;
+  window_handle win = ref->win.main;
+  resizeIcon(win, ICON_STATUS, LEFT, y-60, box.width-MARGIN, 52);
+#ifdef ENABLE_PRO
+  if (logoBottom() && ref->gnet.settings.windowLogo)
+    resizeIcon(win, ICON_LOGO_MAIN, 36, logoBottom(), 160, LOGO_HEIGHT);
+  else
+    hideMainIcon(ICON_LOGO_MAIN);
+  resizeIcon(win, 33, 12, y-60, 228, 52);
+  for (i = 0; i < 3; i++)
+    resizeIcon(win, ICON_GNUTELLA+i, 16+44*i, y-52, 36, 40);
+  for (i = 0; i < 2; i++)
+  {
+    resizeIcon(win, ICON_STATUS_DOWNLOADS_ICON+2*i, 148+44*i, y-60, 44, 44);
+    resizeIcon(win, ICON_STATUS_DOWNLOADS+2*i, 136+44*i, y-56, 60, 44);
+  }
+#endif
+  switch (ref->win.viewing)
+  {
+    case ICON_GNUTELLANET:
+      spinner(clientMode() == LEGACY ? ICON_GNET_MAX_WRITE :
+              ICON_GNET_ULTRA_WRITE, end-104, y);
+      if (clientMode() == LEGACY)
+      {
+        spinner(ICON_GNET_MIN_WRITE, end-308, y);
+        resizeIcon(win, ICON_GNET_MIN_LABEL, end-404, y+4, 92, 44);
+        resizeIcon(win, ICON_GNET_MAX_LABEL, end-200, y+4, 92, 44);
+        end -= 404;
+      }
+      else
+      {
+        resizeIcon(win, ICON_GNET_ULTRA_LABEL, end-300, y+4, 192, 44);
+        end -= 300;
+      }
+      resizeIcon(win, ICON_GNET_LABEL, LEFT, y+4, end-LEFT, 44);
+      break;
+    case ICON_SEARCH:
+      /* On small desktops give the writable fields priority over labels. */
+      i = box.width < 1176 ? 0 : 260;
+      if (i)
+        resizeIcon(win, ICON_SEARCH_CURLABEL, LEFT, y+4, i, 44);
+      else
+        hideMainIcon(ICON_SEARCH_CURLABEL);
+      i += LEFT;
+      end -= (end-i-268)/2;
+      resizeIcon(win, ICON_SEARCH_CURTEXT, i, y, end-i-268, 52);
+      resizeIcon(win, ICON_SEARCH_MENU, end-264, y, 46, 52);
+      resizeIcon(win, ICON_SEARCH_NEWLABEL, end-216, y+4, 212, 44);
+      resizeIcon(win, ICON_SEARCH_NEWWRITE, end, y, box.width-12-end, 56);
+      break;
+    case ICON_MONITOR:
+      resizeIcon(win, ICON_MONITOR_ENABLED, LEFT, y+4, 208, 44);
+      resizeIcon(win, ICON_MONITOR_NUMLABEL, LEFT+208, y+4, end-LEFT-316, 44);
+      resizeIcon(win, ICON_MONITOR_NUMWRITE, end-104, y, 104, 52);
+      break;
+  }
+  Window_ForceRedraw(win, 0, -box.height, box.width, 0);
+}
+
+void layoutExtent(window_handle win, int height)
+{
+  int i, width = box.width - MARGIN;
+  for (i = 0; i < count; i++)
+    if (panes[i].win == win)
+    {
+      panes[i].content = height;
+      if (height < panes[i].height)
+        height = panes[i].height;
+      if (ref->win.viewing == ICON_STATISTICS && width < 972)
+        width = 972;
+      Window_SetExtent(win, 0, -height, width, 0);
+      return;
+    }
+}
+
+static void place(int index, window_handle win, int top, int height, int title)
+{
+  wimp_point offset = {LEFT, top}, size = {box.width - MARGIN, height};
+  struct pane *p = &panes[index];
+  int i, *edge = edges[group(ref->win.viewing)];
+  if (index == count)
+  {
+    if (!Pane2_AddPane(ref->win.main, win, &offset, &size,
+                       pane2_FIXED | pane2_MAINTOP | pane2_PANETOP))
+      errorReportFatal(0, "Cannot add window pane");
+    count++;
+    p->win = win;
+    p->title = title;
+    p->content = 0;
+  }
+  else
+    Pane2_SetVars(ref->win.main, index+1, &offset, &size);
+  p->height = height;
+  layoutExtent(win, p->content);
+  if (title)
+    for (i = 0; i < 4; i++)
+      resizeIcon(win, i, edge[i], -height, edge[i+1]-edge[i], height);
+  Window_ForceWholeRedraw(win);
+}
+
+static void arrange(void)
+{
+  int h = box.height, upload = ref->win.viewing == ICON_UPLOADS;
+  int q = queueHeight(upload);
+  columns();
+  controls();
+  switch (ref->win.viewing)
+  {
+    case ICON_GNUTELLANET:
+      place(0, ref->win.gnet_title, 8, 42, 1);
+      place(1, ref->win.gnet, 52, h-188, 0);
+      layoutExtent(ref->win.gnet, (ref->gnet.current + 1) * 40);
+      break;
+    case ICON_SEARCH:
+      place(0, ref->win.search_title, 8, 42, 1);
+      place(1, ref->win.search, 52, h-188, 0);
+      break;
+    case ICON_MONITOR:
+      place(0, ref->win.smon, 8, h-144, 0);
+      break;
+    case ICON_STATISTICS:
+      place(0, ref->win.stats, 8, h-124, 0);
+      layoutExtent(ref->win.stats, 700);
+      break;
+#ifndef ENABLE_FILESTORE
+    case ICON_UPLOADS:
+      place(0, ref->win.upload, 8, h-80, 0);
+      break;
+#else
+    case ICON_UPLOADS:
+#endif
+    case ICON_DOWNLOADS:
+      place(0, upload ? ref->win.upload_title : ref->win.download_title, 8, 42, 1);
+      place(1, upload ? ref->win.upload : ref->win.download, 52, h-180-q, 0);
+      place(2, upload ? ref->win.upqueue_title : ref->win.downqueue_title,
+            h-114-q, 42, 1);
+      place(3, upload ? ref->win.upqueue : ref->win.downqueue, h-70-q, q, 0);
+      if (upload)
+        resizeIcon(ref->win.upqueue, 0, 0, -q, box.width-MARGIN, q);
+      break;
+  }
+}
+
+static void rows(void)
+{
+  int type = ref->win.viewing, i, j, win, *edge = edges[group(type)];
+  if (type == ICON_SEARCH)
+  {
+    redrawSearch(ref->gnet.selectedsearch);
+    return;
+  }
+  if (type == ICON_MONITOR)
+  {
+    /* Icon zero belongs to the smon template. */
+    for (i = 1; i <= ref->monitor.entries; i++)
+      resizeIcon(ref->win.smon, i, 0, -44*i, edge[4], 44);
+    return;
+  }
+  for (i = 0; i < getMaxRows(type); i++)
+  {
+    win = getListWindow(type);
+    if (type == ICON_GNUTELLANET && !ref->gnet.array[i].status)
+      continue;
+    if (type == ICON_DOWNLOADS)
+    {
+      if (!ref->gnet.download[i].status)
+        continue;
+      if (ref->gnet.download[i].queued)
+        win = ref->win.downqueue;
+    }
+    if (type == ICON_UPLOADS && !ref->gnet.upload[i].status)
+      continue;
+    for (j = 0; j < 4; j++)
+      listRepositionIcon(win, guiIcon(i, type)+j, edge[j], edge[j+1],
+                         guiPosition(i, type));
+  }
+}
+
+void layoutOpen(window_openblock *request)
+{
+  window_openblock open;
+  window_state state;
+  os_error *error;
+  int first = !count, changed, oldWidth = box.width, oldHeight = box.height;
+  FILE *file;
+  Screen_CacheModeInfo();
+  if (!initialised)
+  {
+#ifdef ENABLE_PRO
+    int i;
+    /* These obsolete template icons used to be off-screen or under a pane. */
+    for (i = 7; i <= 11; i++)
+      hideMainIcon(i);
+#endif
+    box.height = screen_size.y - 160 < box.height ? screen_size.y - 160 : box.height;
+    if (options.rememberWindow && (file = fopen(LAYOUT_FILE, "rb")) != NULL)
+    {
+      restore(file);
+      fclose(file);
+    }
+    initialised = 1;
+  }
+  if (request)
+  {
+    box.x = request->screenrect.min.x;
+    box.top = request->screenrect.max.y;
+    box.width = request->screenrect.max.x - box.x;
+    box.height = box.top - request->screenrect.min.y;
+  }
+  fit(screen_size.x, screen_size.y);
+  open.window = ref->win.main;
+  open.behind = request ? request->behind : -1;
+  open.scroll.x = open.scroll.y = 0;
+  open.screenrect.min.x = box.x;
+  open.screenrect.max.y = box.top;
+  open.screenrect.max.x = box.x + box.width;
+  open.screenrect.min.y = box.top - box.height;
+  /* Use the Wimp's actual pixel-rounded size, including toggle requests. */
+  error = Wimp_OpenWindow(&open);
+  if (!error)
+    error = Wimp_GetWindowState(ref->win.main, &state);
+  if (error)
+  {
+    swiError(error);
+    return;
+  }
+  open.screenrect = state.openblock.screenrect;
+  box.x = open.screenrect.min.x;
+  box.top = open.screenrect.max.y;
+  box.width = open.screenrect.max.x - box.x;
+  box.height = box.top - open.screenrect.min.y;
+  changed = oldWidth != box.width || oldHeight != box.height;
+  if (first || changed)
+    arrange();
+  Pane2_OpenWindow(ref->win.main, &open);
+  if (!first && changed)
+    rows();
+}
+
+int layoutColumn(event_pollblock *event)
+{
+  int i;
+  mouse_block *mouse = &event->data.mouse;
+  for (i = 0; i < count; i++)
+    if (panes[i].title && panes[i].win == mouse->window &&
+        mouse->icon >= 0 && mouse->icon < 4)
+      return mouse->icon;
+  return -1;
+}
+
+BOOL layoutClick(event_pollblock *event)
+{
+  mouse_block *mouse = &event->data.mouse;
+  int i, x, *edge = edges[group(ref->win.viewing)];
+  drag_block drag;
+  if (layoutColumn(event) < 0 || mouse->button.data.menu)
+    return FALSE;
+  if (mouse->button.data.select || mouse->button.data.adjust)
+  {
+    origin = box.x + LEFT;
+    x = mouse->pos.x - origin;
+    pressed = 0;
+    for (i = 1; i <= 3; i++)
+      if (abs(x - edge[i]) <= 12)
+        pressed = i;
+    return pressed != 0;
+  }
+  if (pressed && (mouse->button.data.dragselect || mouse->button.data.dragadjust))
+  {
+    drag.window = mouse->window;
+    drag.type = drag_FIXEDBOX;
+    drag.parent.min.x = origin + edge[pressed-1] + minimum[pressed-1];
+    drag.parent.max.x = origin + edge[pressed+1] - minimum[pressed] + 4;
+    drag.screenrect.min.x = origin + edge[pressed];
+    drag.screenrect.max.x = drag.screenrect.min.x + 4;
+    drag.screenrect.min.y = drag.parent.min.y = box.top - box.height + 70;
+    drag.screenrect.max.y = drag.parent.max.y = box.top - 8;
+    if (!Wimp_DragBox(&drag))
+      dragging = pressed;
+    pressed = 0;
+  }
+  return TRUE;
+}
+
+BOOL layoutDrag(event_pollblock *event)
+{
+  if (!dragging)
+    return FALSE;
+  moveEdge(group(ref->win.viewing), dragging, event->data.screenrect.min.x - origin);
+  dragging = 0;
+  arrange();
+  rows();
+  layoutSave();
+  return TRUE;
+}
+#endif

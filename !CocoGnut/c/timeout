@@ -2,6 +2,7 @@
 
 #include "cocognut.h"
 #include "timeout.h"
+#include "options.h"
 
 #include "gui_main.h"
 #include "gui_list.h"
@@ -17,7 +18,7 @@ void timeoutSet(int type, int num, int delay)
 
   int timeout;
 
-  timeout = Time_Monotonic() + delay;
+  timeout = (unsigned int)Time_Monotonic() + delay;
 
   switch (type)
   {
@@ -107,6 +108,8 @@ void timeoutReset(int type, int num)
           timeoutSet(type, num, TIMEOUT_BINARY);
           slot->timeout_ping = 0;
         }
+        else if (type == ICON_DOWNLOADS)
+          timeoutSet(type, num, downloadTimeout(options.timeout));
         else
           timeoutSet(type, num, TIMEOUT_TRANS_DATA);
 
@@ -296,7 +299,7 @@ int timeoutCheck(int type, int num)
           break;
 
         case STATUS_CONNECTED:
-          if (time >= upload->timeout)
+          if ((int)((unsigned int)time - upload->timeout) >= 0)
           {
             // Been unable to send data for a long time, must disconnect
 
@@ -333,7 +336,7 @@ int timeoutCheck(int type, int num)
         case STATUS_CONNECTING:
         case STATUS_RESOLVING:
         case STATUS_CONNECTED:
-          if (time >= download->timeout)
+          if ((int)((unsigned int)time - download->timeout) >= 0)
           {
             // Had no data for a long time, must disconnect
 

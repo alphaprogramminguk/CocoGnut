@@ -1,0 +1,220 @@
+#include "options.h"
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#ifdef __riscos__
+#include <swis.h>
+#endif
+
+struct options options;
+
+const struct optionField fields[OPTION_COUNT] = {
+  {"MaxDownloads", "Download connections", &options.downloads, 32, 1, 64},
+  {"MaxSingleHost", "Downloads per host", &options.single, 1, 1, 64},
+  {"MaxSourcesPerDownload", "Sources per file", &options.sources, 3, 1, 8},
+  {"DownloadTimeout", "Timeout (seconds)", &options.timeout, 60, 5, 3600},
+  {"MaxDownloadSpeed", "Download KiB/s", &options.downloadSpeed, 0, 0, 1048576},
+  {"MaxUploads", "Upload connections", &options.uploads, 3, 0, 32},
+  {"MaxUploadsSingleHost", "Uploads per host", &options.uploadSingle, 2, 1, 32},
+  {"MaxUploadSpeed", "Upload KiB/s", &options.uploadSpeed, 0, 0, 1048576},
+  {"UseTigerTrees", "Use Tiger trees", &options.tiger, 1, 0, 1},
+  {"AutoClearCompleted", "Clear completed downloads", &options.autoClear, 0, 0, 1},
+  {"GroupResults", "Group search results", &options.group, 1, 0, 1},
+  {"HideUnavailable", "Hide unavailable results", &options.hideUnavailable, 0, 0, 1},
+  {"RememberSearches", "Remember searches", &options.rememberSearches, 1, 0, 1},
+  {"RememberWindowPosition", "Remember window position", &options.rememberWindow, 1, 0, 1},
+  {"ShowFiletypeSprites", "Show filetype icons", &options.sprites, 1, 0, 1},
+  {"ShowProgressBars", "Show progress bars", &options.progress, 1, 0, 1}
+};
+
+int optionNumber(int index, const char *text)
+{
+  char *end;
+  long n;
+
+  if (*text < '0' || *text > '9')
+    return -1;
+  n = strtol(text, &end, 10);
+  end += strspn(end, " \t\r\n");
+  if (*end || n < fields[index].min || n > fields[index].max)
+    return -1;
+  return n;
+}
+
+// Never treat a continuation of a comment or a path as a setting.
+int choicesLine(FILE *file, char *line)
+{
+  int c, n = 0;
+  while ((c = getc(file)) != EOF)
+  {
+    if (!c || n == CHOICES_LINE - 1)
+      return -1;
+    line[n++] = c;
+    if (c == '\n')
+      break;
+  }
+  line[n] = 0;
+  return ferror(file) ? -1 : n;
+}
+
+static int fieldIndex(const char *line)
+{
+  int i;
+  const char *equal = strchr(line, '=');
+  if (equal)
+    for (i = 0; i < OPTION_COUNT; i++)
+      if (strlen(fields[i].name) == (size_t)(equal - line) &&
+          !strncmp(line, fields[i].name, equal - line))
+        return i;
+  return -1;
+}
+
+static int fileValue(int i, const char *line)
+{
+  const char *text = strchr(line, '=') + 1;
+  int n = optionNumber(i, text);
+  int *field = fields[i].value;
+  long old;
+  if (n >= 0)
+    return n;
+
+  // Preserve the effective limits of older, hand-edited Choices files.
+  old = strtol(text, NULL, 10);
+  if (field == &options.downloads)
+    return old <= 0 || old > 64 ? 64 : old;
+  if (field == &options.uploads)
+    return old <= 0 ? 0 : old > 32 ? 32 : old;
+  if (field == &options.single || field == &options.uploadSingle)
+    return old <= 0 ? 1 : old > fields[i].max ? fields[i].max : old;
+  return fields[i].initial;
+}
+
+int optionsLoad(FILE *file)
+{
+  char line[CHOICES_LINE];
+  int i, n;
+  rewind(file);
+  for (i = 0; i < OPTION_COUNT; i++)
+    *fields[i].value = fields[i].initial;
+  while ((n = choicesLine(file, line)) > 0)
+  {
+    i = fieldIndex(line);
+    if (i >= 0)
+      *fields[i].value = fileValue(i, line);
+  }
+  return n == 0;
+}
+
+static int rewrite(FILE *file, FILE *out, const int *values)
+{
+  char line[CHOICES_LINE];
+  int i, n, newline = 1, seen[OPTION_COUNT] = {0};
+  const char *eol = "\n";
+
+  while ((n = choicesLine(file, line)) > 0)
+  {
+    newline = line[n - 1] == '\n';
+    if (newline)
+      eol = n > 1 && line[n - 2] == '\r' ? "\r\n" : "\n";
+    i = fieldIndex(line);
+    if (i < 0 || values[i] == *fields[i].value)
+      fputs(line, out);
+    else
+    {
+      // Do not overwrite conflicting edits made in the text editor.
+      if (seen[i] || fileValue(i, line) != *fields[i].value)
+        return 0;
+      seen[i] = 1;
+      fprintf(out, "%s=%d%s", fields[i].name, values[i], newline ? eol : "");
+    }
+  }
+  for (i = 0; i < OPTION_COUNT; i++)
+    if (!seen[i] && values[i] != *fields[i].value)
+    {
+      if (*fields[i].value != fields[i].initial)
+        return 0;
+      if (!newline)
+        fputs(eol, out);
+      fprintf(out, "%s=%d%s", fields[i].name, values[i], eol);
+      newline = 1;
+    }
+  return n == 0 && !ferror(out);
+}
+
+// Do not truncate a recovery file or a second instance's pending save.
+FILE *optionsStage(void)
+{
+  int fd = open(CHOICES_NEW, O_WRONLY | O_CREAT | O_EXCL, 0600);
+  FILE *file;
+  if (fd < 0)
+    return NULL;
+  file = fdopen(fd, "wb");
+  if (!file)
+  {
+    close(fd);
+    remove(CHOICES_NEW);
+  }
+  return file;
+}
+
+// RISC OS cannot reliably rename over a file. Keep the original until
+// the fully written Text file is in place, including on an upgrade.
+int optionsCommit(void)
+{
+  struct stat info;
+  if (!stat(CHOICES_OLD, &info) || errno != ENOENT)
+    return 0;
+#ifdef __riscos__
+  if (_swix(OS_File, _INR(0,2), 18, CHOICES_NEW, 0xfff))
+    return 0;
+#endif
+  if (rename(CHOICES_FILE, CHOICES_OLD))
+    return 0;
+  if (rename(CHOICES_NEW, CHOICES_FILE))
+  {
+    rename(CHOICES_OLD, CHOICES_FILE);
+    return 0;
+  }
+  remove(CHOICES_OLD);
+  return 1;
+}
+
+int optionsSave(const int *values)
+{
+  FILE *file, *out;
+  int i, ok, dirty = 0;
+  for (i = 0; i < OPTION_COUNT; i++)
+  {
+    if (values[i] < fields[i].min || values[i] > fields[i].max)
+      return 0;
+    if (values[i] != *fields[i].value)
+      dirty = 1;
+  }
+  if (!dirty)
+    return 1;
+  file = fopen(CHOICES_FILE, "rb");
+  if (!file)
+    return 0;
+  out = optionsStage();
+  if (!out)
+  {
+    fclose(file);
+    return 0;
+  }
+  ok = rewrite(file, out, values);
+  if (fclose(file))
+    ok = 0;
+  if (fclose(out))
+    ok = 0;
+  if (!ok || !optionsCommit())
+  {
+    remove(CHOICES_NEW);
+    return 0;
+  }
+  for (i = 0; i < OPTION_COUNT; i++)
+    *fields[i].value = values[i];
+  return 1;
+}

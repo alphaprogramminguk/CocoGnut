@@ -1,9 +1,12 @@
 // Background file operations, eg. FilerAction, SHA1 checking
 
+#ifndef BG_FILE_TEST
 #include "cocognut.h"
 #include "bg_file.h"
+#include "bigfile.h"
 
 #include "setup.h"
+#endif
 
                           /////////////////////////
                           // FilerAction Copying //
@@ -35,76 +38,149 @@ static char *fullPath(const char *name)
   return path;
 }
 
-int filerActionMove(char *filename)
+void filerOpenFolder(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  message_block msg;
+  unsigned int size;
+  char *dir, *dot;
+  const char *path = d->pathname;
+
+  // Filer_Action may still be copying, or the user may have cancelled it.
+  if (d->destination && bigSize(d->destination, &size) && size == d->size)
+    path = d->destination;
+  dir = strdup(path);
+  if (dir && (dot = strrchr(dir, '.')) != NULL)
+  {
+    *dot = 0;
+    dot = fullPath(dir);
+    free(dir);
+    dir = dot;
+    if (dir && *dir && strlen(dir) < sizeof(msg.data.bytes) - 8)
+    {
+      memset(&msg, 0, sizeof(msg));
+      msg.header.action = message_FILEROPENDIR;
+      msg.header.size = (sizeof(msg.header) + 8 + strlen(dir) + 4) & ~3;
+      msg.data.words[0] = -1;
+      msg.data.words[1] = 1; // Already canonical
+      strcpy(msg.data.bytes + 8, dir);
+      free(dir);
+      if (!Wimp_SendMessage(event_SEND, &msg, 0, 0))
+        return;
+      dir = NULL;
+    }
+  }
+  free(dir);
+  errorReport(0, "Cannot open the containing folder");
+}
+
+// As in downloadRestore, a paused download owns its path before its first write.
+static int reservedPath(int num, const char *path)
+{
+  int i;
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    struct download *other = &ref->gnet.download[i];
+    if (i != num && other->status != STATUS_DOINGSODALL &&
+        other->status != STATUS_COMPLETED && !strcasecmp(other->pathname, path))
+      return TRUE;
+  }
+  return FALSE;
+}
+
+int filerActionMove(int num)
 {
   // Moves a file from the download directory to the complete one. Returns
   // FALSE if it stays where it is
 
-  char from[1024], to[1024], other[1024], leaf[256];
+  struct download *d = &ref->gnet.download[num];
+  char *filename = d->filename_riscos, *target, *source, *dot;
+  char to[1024], other[1024], leaf[256];
   int  i, base;
 
-  snprintf(from, sizeof(from), "%s.%s", ref->gnet.settings.dir_download,
-           filename);
-  snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete,
-           filename);
+  if ((size_t)snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete,
+                       filename) >= sizeof(to))
+    return FALSE;
 
   // Anybody can offer a file with the name of something we have, so never
   // replace that. Song/mp3 becomes Song-2/mp3
 
-  base = strrchr(filename, '/') != NULL ? strrchr(filename, '/') - filename
-                                        : strlen(filename);
+  dot = strrchr(filename, '/');
+  base = dot ? (int)(dot - filename) : (int)strlen(filename);
 
-  for (i = 2; Filing_GetObjType(to) != filing_NOTFOUND; i++)
+  for (i = 2; Filing_GetObjType(to) != filing_NOTFOUND || reservedPath(num, to); i++)
   {
     if (i == 100)
       return FALSE;
 
-    snprintf(leaf, sizeof(leaf), "%.*s-%d%s", base, filename, i,
-             filename + base);
-    snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete, leaf);
-  }
-
-  if (i > 2)
-  {
-    // Filer_Action cannot change the name while it moves the file
-
-    snprintf(other, sizeof(other), "%s.%s", ref->gnet.settings.dir_download,
-             leaf);
-
-    if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, from, other) != NULL)
+    if ((size_t)snprintf(leaf, sizeof(leaf), "%.*s-%d%s", base, filename, i,
+                         filename + base) >= sizeof(leaf) ||
+        (size_t)snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete,
+                         leaf) >= sizeof(to))
       return FALSE;
-
-    strcpy(from, other);
-    filename = leaf;
   }
 
-  // Renaming (OS_FSControl 25) is all that is needed if they are on the same
-  // disc. It fails if they are not, and Filer_Action deals with that
-
-  if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, from, to) == NULL)
+  target = strdup(to);
+  if (!target)
+    return FALSE;
+  if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, d->pathname, to) == NULL)
+  {
+    free(d->pathname);
+    d->pathname = target;
     return TRUE;
+  }
 
   // shortcut: one move at a time, so a second file that finishes before
   // Filer_Action has started stays in the download directory
 
-  if (ref->gui.filerAction.searching)
+  dot = strrchr(d->pathname, '.');
+  if (ref->gui.filerAction.searching || !dot)
+  {
+    free(target);
     return FALSE;
+  }
 
-  ref->gui.filerAction.directory    = fullPath(ref->gnet.settings.dir_download);
+  // Filer_Action cannot rename while copying between discs.
+  if (i > 2)
+  {
+    if ((size_t)snprintf(other, sizeof(other), "%.*s.%s", (int)(dot - d->pathname),
+                         d->pathname, leaf) >= sizeof(other) ||
+        Filing_GetObjType(other) != filing_NOTFOUND || reservedPath(num, other) ||
+        !(source = strdup(other)))
+    {
+      free(target);
+      return FALSE;
+    }
+    if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, d->pathname, other))
+    {
+      free(source);
+      free(target);
+      return FALSE;
+    }
+    free(d->pathname);
+    d->pathname = source;
+    dot = strrchr(source, '.');
+    filename = leaf;
+  }
+
+  *dot = 0;
+  ref->gui.filerAction.directory    = fullPath(d->pathname);
+  *dot = '.';
   ref->gui.filerAction.directory_to = fullPath(ref->gnet.settings.dir_complete);
   ref->gui.filerAction.selection    = strdup(filename);
 
   if (ref->gui.filerAction.directory == NULL ||
       ref->gui.filerAction.directory_to == NULL ||
-      ref->gui.filerAction.selection == NULL)
+      ref->gui.filerAction.selection == NULL || Wimp_StartTask("Filer_Action"))
   {
     free(ref->gui.filerAction.directory);
     free(ref->gui.filerAction.directory_to);
     free(ref->gui.filerAction.selection);
+    free(target);
     return FALSE;
   }
 
-  Wimp_StartTask("Filer_Action");
+  d->destination = target;
 
   // Copy operation
 

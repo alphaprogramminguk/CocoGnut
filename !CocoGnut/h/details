@@ -1,0 +1,6 @@
+extern void detailsResult(struct result *r);
+extern void detailsDownload(int num);
+extern void detailsFolder(int num);
+extern void detailsForget(int num);
+extern void detailsTick(void);
+extern BOOL detailsEvent(event_pollblock *event);

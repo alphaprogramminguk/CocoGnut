@@ -20,6 +20,12 @@ GnetTryMax=20
 | GUI
 
 WindowLogo=1
+GroupResults=1
+HideUnavailable=0
+RememberSearches=1
+RememberWindowPosition=1
+ShowFiletypeSprites=1
+ShowProgressBars=1
 
 | Downloading
 
@@ -29,11 +35,17 @@ DirectoryComplete=<CocoGnut$Dir>.^.Complete
 MaxDownloads=32
 MaxSingleHost=1
 MaxSourcesPerDownload=3
+UseTigerTrees=1
+AutoClearCompleted=0
+| Timeout in seconds; both speed limits in KiB/s (0 is unlimited)
+DownloadTimeout=60
+MaxDownloadSpeed=0
 
 | Uploading
 
 MaxUploads=3
 MaxUploadsSingleHost=2
+MaxUploadSpeed=0
 
 | Sharing
 

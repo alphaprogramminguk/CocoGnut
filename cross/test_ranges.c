@@ -1,5 +1,6 @@
 /* Exercise the real range scheduler against deterministic short reads. */
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include "ranges.h"
@@ -157,6 +158,42 @@ int bigRead(int file, void *buf, int length, unsigned int position)
   assert(file == 7 && position + length <= disk);
   memcpy(buf, sample + position, length);
   return length;
+}
+
+static void throttled(int stuck)
+{
+  struct wireHost fallback, peers[2];
+  struct ranges *r;
+  enum rangeResult result = RANGE_MORE;
+  unsigned int now = 0xfffffe00u, received = 0;
+  unsigned long long before = s.meter.bytes, first = s.stats[0].bytes;
+  size = 2 * RANGE_BYTES;
+  requests = disk = prefix = 0;
+  memset(replies, 0, sizeof(replies));
+  r = rangesStart(hosts, 2, prefix, size);
+  assert(r && rangesPeers(r, peers) == 2 && peers[0].ip == hosts[0].ip);
+  assert(rangesOffset(r, peers[0].ip) == UINT_MAX);
+  stall = stuck;
+  s.timeout = downloadTimeout(5);
+  bandwidthSet(1, 0);
+  for (tick = 25; tick < 180 && result == RANGE_MORE; tick++) {
+    bandwidthPoll(now, rangesReaders(r) != 0, 0);
+    result = rangesPoll(r, now, "test", HASH, 7, &received, &fallback, NULL, &s);
+    assert(s.meter.bytes - before <= (unsigned int)(tick - 24) * 1024);
+    if (tick == 32 && !stuck)
+      assert(rangesOffset(r, peers[0].ip) == replies[0].sent && replies[0].sent);
+    now += 100;
+  }
+  if (stuck)
+    assert(result == RANGE_SINGLE && first == s.stats[0].bytes);
+  else {
+    assert(result == RANGE_DONE && received == size && disk == size);
+    assert(s.meter.bytes - before == size && s.stats[0].bytes - first == RANGE_BYTES);
+  }
+  rangesFree(r);
+  assert(!opened);
+  bandwidthSet(0, 0);
+  stall = s.timeout = 0;
 }
 
 static int run(int count, enum rangeResult expected)
@@ -357,6 +394,7 @@ int main(void)
   assert(sourceLimit("1") == 1 && sourceLimit("8") == 8 && sourceLimit("2\r") == 2);
   assert(sourceLimit("") == 3 && sourceLimit("0") == 3 && sourceLimit("9") == 3);
   assert(sourceLimit("4x") == 3 && sourceLimit("4294967297") == 3);
+  assert(downloadTimeout(0) == 6000 && downloadTimeout(3600) == 360000);
   assert(wireParseAddress("10.2.3.4", &ip, &port));
   sourceAdd(&s, ip, port, 0);
   assert(!s.count && !sourceResume(&s, NULL));
@@ -368,6 +406,16 @@ int main(void)
     sourceAdd(&s, ip, port + 1, 1);
   }
   assert(s.count == MAX_CANDIDATES && s.ready == MAX_CANDIDATES);
+  {
+    struct sources busy = {0};
+    sourceAdd(&busy, s.host[0].ip, port, 1);
+    sourceReceived(&busy, s.host[0].ip, 42);
+    sourceAdd(&busy, s.host[1].ip, port, 0);
+    assert(!busy.stats[0].bytes && busy.stats[1].bytes == 42);
+    sourceAdd(&busy, s.host[0].ip, port, 0);
+    sourceReceived(&busy, 0, 7);
+    assert(busy.stats[1].bytes == 42 && busy.push.bytes == 7 && busy.meter.bytes == 49);
+  }
   assert(sourceSelect(&s, used, 0, 32, 1, hosts, MAX_SOURCES) == MAX_SOURCES);
   used[0] = hosts[0].ip;
   assert(sourceSelect(&s, used, 1, 1, 1, out, 8) == 0);
@@ -387,6 +435,8 @@ int main(void)
   rangesFree(b);
   assert(!opened);
 
+  throttled(0);
+  throttled(1);
   size = 0xfffffffeu;
   prefix = size - 7 * RANGE_BYTES - 123;
   run(3, RANGE_DONE);

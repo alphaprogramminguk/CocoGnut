@@ -1,0 +1,35 @@
+#ifndef COCOGNUT_OPTIONS_H
+#define COCOGNUT_OPTIONS_H
+
+#include <stdio.h>
+
+struct options
+{
+  int tiger, timeout, downloadSpeed, uploadSpeed, autoClear, group;
+  int hideUnavailable, rememberSearches, rememberWindow, sprites, progress;
+  int sources, downloads, single, uploads, uploadSingle;
+};
+
+extern struct options options;
+
+struct optionField
+{
+  char *name, *label;
+  int *value, initial, min, max;
+};
+
+#define OPTION_COUNT 16
+#define CHOICES_LINE 1024
+#define CHOICES_FILE "<Choices$Write>.CocoGnut.Choices"
+#define CHOICES_NEW CHOICES_FILE "New"
+#define CHOICES_OLD CHOICES_FILE "Old"
+
+extern const struct optionField fields[OPTION_COUNT];
+extern int choicesLine(FILE *file, char *line);
+extern int optionNumber(int index, const char *text);
+extern int optionsLoad(FILE *file);
+extern FILE *optionsStage(void);
+extern int optionsCommit(void);
+extern int optionsSave(const int *values);
+
+#endif

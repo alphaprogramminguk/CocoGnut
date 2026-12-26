@@ -1,0 +1,142 @@
+// One token bucket per direction. Time_Monotonic counts centiseconds.
+#include "bandwidth.h"
+
+static struct bucket
+{
+  unsigned int limit;
+  struct shares split;
+  unsigned long long credit; // hundredths of a byte, at most one second
+  struct meter total;
+} buckets[2];
+
+// Charge the poll ending at t to the interval (t - 1, t], including
+// a poll exactly on the second boundary in the second just completed.
+static unsigned int last, elapsed, second, fraction = 99;
+
+static void setLimit(struct bucket *b, unsigned int limit)
+{
+  if (b->limit != limit)
+  {
+    b->limit = limit;
+    b->credit = 0;
+  }
+}
+
+void bandwidthSet(unsigned int downloadKiB, unsigned int uploadKiB)
+{
+  setLimit(&buckets[BW_DOWN], downloadKiB);
+  setLimit(&buckets[BW_UP], uploadKiB);
+}
+
+unsigned int bandwidthLimit(int direction)
+{
+  return buckets[direction].limit;
+}
+
+const struct meter *bandwidthTotal(int direction)
+{
+  return &buckets[direction].total;
+}
+
+void bandwidthSplit(struct shares *s, unsigned int bytes, unsigned int count)
+{
+  // Rotate spare bytes even when there are fewer bytes than consumers.
+  s->count = count;
+  s->share = bytes / count;
+  s->extra = bytes % count;
+  s->index = (count - s->cursor % count) % count;
+  s->cursor = (s->cursor + s->extra) % count;
+}
+
+unsigned int bandwidthNext(struct shares *s)
+{
+  unsigned int grant = s->share + (s->index < s->extra);
+  if (++s->index == s->count)
+    s->index = 0;
+  return grant;
+}
+
+static void refill(struct bucket *b, unsigned int count)
+{
+  unsigned long long rate = b->limit * 1024ULL;
+  if (!count || !rate)
+  {
+    b->credit = 0;
+    b->split.count = 0;
+    return;
+  }
+  b->credit += rate * elapsed;
+  if (b->credit > rate * 100)
+    b->credit = rate * 100;
+  bandwidthSplit(&b->split, b->credit / 100, count);
+}
+
+void bandwidthPoll(unsigned int now, int readers, int writers)
+{
+  unsigned int delta = now - last;
+  last = now;
+  elapsed = delta > 100 ? 100 : delta;
+  second += delta / 100;
+  fraction += delta % 100;
+  if (fraction >= 100)
+  {
+    fraction -= 100;
+    second++;
+  }
+  refill(&buckets[BW_DOWN], readers);
+  refill(&buckets[BW_UP], writers);
+}
+
+int bandwidthGrant(int direction, int wanted)
+{
+  struct bucket *b = &buckets[direction];
+  unsigned int grant;
+  if (!b->limit)
+    return wanted;
+  if (!b->split.count)
+    return 0;
+  grant = bandwidthNext(&b->split);
+  if (grant * 100ULL > b->credit)
+    grant = b->credit / 100;
+  return grant < (unsigned int)wanted ? (int)grant : wanted;
+}
+
+// Only a socket that filled its previous restricted allowance gets time
+// back. A stalled socket or a trickle cannot buy time by missing a poll.
+unsigned int bandwidthWait(int limited)
+{
+  return limited ? elapsed : 0;
+}
+
+static void add(struct meter *m, unsigned int bytes)
+{
+  if (m->second != second)
+  {
+    m->previous = second - m->second == 1 ? m->current : 0;
+    m->second = second;
+    m->current = 0;
+  }
+  m->current += bytes;
+  m->bytes += bytes;
+}
+
+void bandwidthUsed(int direction, struct meter *transfer, struct meter *peer, int bytes)
+{
+  struct bucket *b = &buckets[direction];
+  if (b->limit)
+    b->credit -= bytes * 100ULL;
+  add(&b->total, bytes);
+  if (transfer)
+    add(transfer, bytes);
+  if (peer)
+    add(peer, bytes);
+}
+
+unsigned int bandwidthRate(const struct meter *m)
+{
+  unsigned int age = second - m->second;
+  unsigned int previous = age ? m->current : m->previous;
+  if (age > 1)
+    return 0;
+  return (age ? 0 : m->current) + previous * (99ULL - fraction) / 100;
+}

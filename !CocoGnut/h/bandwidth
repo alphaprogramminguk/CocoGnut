@@ -1,0 +1,28 @@
+#ifndef COCOGNUT_BANDWIDTH_H
+#define COCOGNUT_BANDWIDTH_H
+
+enum { BW_DOWN, BW_UP };
+struct meter
+{
+  unsigned long long bytes;
+  unsigned int second, current, previous;
+};
+
+void bandwidthSet(unsigned int downloadKiB, unsigned int uploadKiB);
+unsigned int bandwidthLimit(int direction);
+const struct meter *bandwidthTotal(int direction);
+unsigned int bandwidthRate(const struct meter *m); // Estimated bytes/second
+
+// One allowance per logical file per poll, subdivided among its readers.
+struct shares
+{
+  unsigned int cursor, share, extra, index, count;
+};
+void bandwidthSplit(struct shares *s, unsigned int bytes, unsigned int count);
+unsigned int bandwidthNext(struct shares *s);
+void bandwidthPoll(unsigned int now, int readers, int writers);
+int bandwidthGrant(int direction, int wanted);
+void bandwidthUsed(int direction, struct meter *transfer, struct meter *peer, int bytes);
+unsigned int bandwidthWait(int limited);
+
+#endif

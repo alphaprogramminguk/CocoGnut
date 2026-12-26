@@ -2,6 +2,8 @@
 
 #include "cocognut.h"
 #include "setup.h"
+#include "options.h"
+#include "choices.h"
 
 #include "connection_lib.h"
 #include "main.h"
@@ -130,73 +132,40 @@ void choicesError(char *error)
 
 void choicesInput(FILE *file, char *search, char *output)
 {
-  // Will do a search from the current position in the file, and if that
-  // fails, we'll rewind() and do the same again
+  char input[CHOICES_LINE], *value;
+  int optional = search[0] == '=', n;
+  size_t len;
 
-  int  rewound = 0, variable_length, complete = FALSE;
-  char input[356], *found, error_return;
-
-  // If the search string starts with an "=", it means 'do not return
-  // an error if it's not found
-
-  if (search[0] == '=')
-  {
-    error_return = FALSE;
-    search++; // Skip the =
-  }
+  // Optional entries (DirUpload) enumerate from the current position.
+  if (optional)
+    search++;
   else
-    error_return = TRUE;
-
-  variable_length = strlen(search);
-
-  while (rewound <= 1)
+    rewind(file);
+  len = strlen(search);
+  output[0] = 0;
+  while ((n = choicesLine(file, input)) > 0)
   {
-    if (fgets(input, sizeof(input), file) == NULL)
-    {
-      // An error occurred; rewinding file
-
-      rewind(file);
-      rewound++;
+    if (strncmp(input, search, len) || input[len] != '=')
       continue;
-    }
-
-    // Disregard newlines and replace with null
-
-    input[strcspn(input, "\n")] = 0;
-
-    if (strncmp(input, search, variable_length) == 0)
+    value = input + len + 1;
+    value[strcspn(value, "\r\n")] = 0;
+    if (strlen(value) > 255)
     {
-      found = strchr(input, '=');
-
-      if (found == NULL)
-      {
-        snprintf(input, sizeof(input), "%s variable not in required format in " \
-                "Choices file. It should be %s=<parameters>",
-                search, search);
-        choicesError(input);
-      }
-      else
-      {
-        strncpy(output, found + 1, 255);
-        complete = TRUE;
-      }
-
-      break;
+      choicesError("Value longer than 255 characters");
+      return;
+    }
+    if (*value || !optional)
+    {
+      strcpy(output, value);
+      return;
     }
   }
-
-  if (!complete)
+  if (n < 0)
+    choicesError("Unreadable or overlong line");
+  else if (!optional)
   {
-    if (error_return)
-    {
-      sprintf(input, "Variable '%s' not found in configuration file",
-              search);
-      choicesError(input);
-    }
-    else
-    {
-      strcpy(output, "");
-    }
+    snprintf(input, sizeof(input), "Variable '%s' not found", search);
+    choicesError(input);
   }
 }
 
@@ -220,8 +189,9 @@ void setupReadConfig(void)
 {
   // (Re)reads the present configuration
 
-  char input[256];
+  char input[CHOICES_LINE];
   int  version, rewriteChoices = FALSE;
+  filing_objtype type;
   #ifdef ENABLE_FILESTORE
     int  uploads = 0;
   #endif
@@ -242,6 +212,12 @@ void setupReadConfig(void)
 
   if (file == NULL)
   {
+    if (!Filing_ReadCatalogue(CHOICES_OLD, &type, NULL, NULL, NULL, NULL, NULL)
+        && type == filing_FILE)
+    {
+      errorReportFatal(0, "Recover Choices:CocoGnut.ChoicesOld before restarting.");
+      return;
+    }
     // Create the directory
 
     E(SWI(2, 0, SWI_OS_File, 8, "<Choices$Write>.CocoGnut"));
@@ -307,8 +283,8 @@ void setupReadConfig(void)
 
     fclose(file);
 
-    file    = fopen("<Choices$Write>.CocoGnut.Choices",    "r+");
-    fileNew = fopen("<Choices$Write>.CocoGnut.ChoicesNew", "w");
+    file    = fopen(CHOICES_FILE, "rb");
+    fileNew = file ? optionsStage() : NULL;
 
     if (file == NULL)
     {
@@ -320,54 +296,45 @@ void setupReadConfig(void)
     }
     else
     {
+      int n, ok;
       errorReport(0, "Thank you for upgrading CocoGnut to version " \
                   VERSION_DATE);
 
-      while (!feof(file))
+      while ((n = choicesLine(file, input)) > 0)
       {
-        if (fgets(input, 255, file) == NULL)
-          break;
-        else
+        if (strncmp(input, "Version=", 8) == 0)
+          fprintf(fileNew, "Version=%d\n", VERSIONINT);
+        else if (strncmp(input, "GnetMin=", 8) == 0 && version <= 114)
         {
-          if (strncmp(input, "Version=", 8) == 0)
-          {
-            // Rewrite version number
-
-            fprintf(fileNew, "Version=%d\n", VERSIONINT);
-          }
-          else if (strncmp(input, "GnetMin=", 8) == 0 && version <= 114)
-          {
-            // Add the GnetPeerMode header, defaulting to auto
-
-            fprintf(fileNew, "GnetPeerMode=%d\n", AUTO);
-            fputs(input, fileNew);
-          }
-          else if (strncmp(input, "GnetMax=", 8) == 0 && version <= 114)
-          {
-            // Add the GnetUltrapeers=3 and GnetTryMax=20 headers
-
-            fputs(input, fileNew);
-            fprintf(fileNew, "GnetUltrapeers=%d\nGnetTryMax=%d\n" \
-                    "\n| GUI\n\nWindowLogo=1\n",
-                    DEFAULT_ULTRAPEERS, DEFAULT_TRYMAX);
-          }
-          else if (strncmp(input, "Donate=", 7) != 0)
-          {
-            // Just copy the line across
-
-            fputs(input, fileNew);
-          }
+          fprintf(fileNew, "GnetPeerMode=%d\n", AUTO);
+          fputs(input, fileNew);
         }
+        else if (strncmp(input, "GnetMax=", 8) == 0 && version <= 114)
+        {
+          fputs(input, fileNew);
+          fprintf(fileNew, "GnetUltrapeers=%d\nGnetTryMax=%d\n" \
+                  "\n| GUI\n\nWindowLogo=1\n",
+                  DEFAULT_ULTRAPEERS, DEFAULT_TRYMAX);
+        }
+        else if (strncmp(input, "Donate=", 7) != 0)
+          fputs(input, fileNew);
+      }
+      ok = n == 0 && !ferror(fileNew);
+      if (fclose(file)) ok = FALSE;
+      if (fclose(fileNew)) ok = FALSE;
+      if (!ok || !optionsCommit())
+      {
+        remove(CHOICES_NEW);
+        errorReportFatal(0, "Unable to upgrade Choices. Check ChoicesOld and disc space.");
+        return;
       }
 
-      fclose(file);
-      fclose(fileNew);
-
-      File_Delete("<Choices$Write>.CocoGnut.Choices");
-      File_Copy("<Choices$Write>.CocoGnut.ChoicesNew",
-                "<Choices$Write>.CocoGnut.Choices", 1 << 7);
-
       file = fopen("Choices:CocoGnut.Choices", "rb");
+      if (!file)
+      {
+        errorReportFatal(0, "Could not reopen Choices");
+        return;
+      }
     }
   }
 
@@ -548,6 +515,7 @@ void setupReadConfig(void)
 
   #ifdef ENABLE_FILESTORE
 
+  rewind(file);
   while (uploads < FILESTORE_DIR_DEFAULT)
   {
     // The = means 'do not return an error if it's not found'
@@ -559,8 +527,8 @@ void setupReadConfig(void)
     if (input[0] == 0)
       break;
 
-    if (Filing_GetObjType(input) == filing_NOTFOUND ||
-        Filing_GetObjType(input) == filing_FILE)
+    if (Filing_ReadCatalogue(input, &type, NULL, NULL, NULL, NULL, NULL)
+        || (type != filing_DIRECTORY && type != filing_IMAGEFILE))
     {
       errorReport(0, "Invalid DirUpload directory found in Choices " \
                         "file (%s) - ignoring", input);
@@ -568,16 +536,6 @@ void setupReadConfig(void)
     else
     {
       // Valid directory
-
-      // Check that we haven't looped to the first DirUpload: entry again
-
-      if (uploads != 0 &&
-          strcmp(input, ref->gnet.config.dir_shared[0].location) == 0)
-      {
-        // The same
-
-        break;
-      }
 
       ref->gnet.config.dir_shared[uploads].location =
         malloc(strlen(input) + 1);
@@ -596,43 +554,17 @@ void setupReadConfig(void)
                       "ignoring others", FILESTORE_DIR_DEFAULT);
   }
 
-  ref->gnet.settings.dirs = uploads++;
+  ref->gnet.settings.dirs = uploads;
 
   #endif
 
-  // Max downloads
-
+  // These limits are required in the original Choices format.
   choicesInput(file, "MaxDownloads", input);
-
-  ref->gnet.config.dl_max =
-  ref->gnet.settings.dl_max = atoi(input);
-
-  // Max downloads from a single host
-
   choicesInput(file, "MaxSingleHost", input);
 
-  ref->gnet.config.dl_maxsingle =
-  ref->gnet.settings.dl_maxsingle = atoi(input);
-
-  choicesInput(file, "=MaxSourcesPerDownload", input);
-  ref->gnet.config.dl_sources =
-  ref->gnet.settings.dl_sources = sourceLimit(input);
-
   #ifdef ENABLE_FILESTORE
-
-    // Max uploads
-
     choicesInput(file, "MaxUploads", input);
-
-    ref->gnet.config.ul_max =
-    ref->gnet.settings.ul_max = atoi(input);
-
-    // Max uploads to a single host
-
     choicesInput(file, "MaxUploadsSingleHost", input);
-
-    ref->gnet.config.ul_maxsingle =
-    ref->gnet.settings.ul_maxsingle = atoi(input);
 
     // Reported connection speed
 
@@ -642,6 +574,10 @@ void setupReadConfig(void)
     ref->gnet.settings.speed = atoi(input);
 
   #endif
+
+  if (!optionsLoad(file))
+    choicesError("Could not read transfer and display options");
+  choicesApply();
 
   // Other, presently non-configurable variables
 

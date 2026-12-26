@@ -27,4 +27,5 @@ Set CocoGnut$DebugFlags 65535
 Set CocoGnut$DebugReport 50
 
 Wimpslot -min 10240k -max 10240k
-Run <CocoGnut$Dir>.!RunImage ><CocoGnut$Dir>.stdout 2><CocoGnut$Dir>.stderr
+| Do not substitute command arguments here. AcornURI uses a Wimp message.
+Run <CocoGnut$Dir>.!RunImage

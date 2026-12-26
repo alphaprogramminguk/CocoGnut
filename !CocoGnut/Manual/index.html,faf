@@ -34,7 +34,9 @@
 
     <h2 id="search">Searching</h2>
     <p>Results usually start to arrive within a few seconds, but rarer files take longer. CocoGnut sends your search to each new connection it makes, so it can be worth leaving it running. You can select several results with Select and Adjust, as in a Filer window.</p>
-    <p><img src="pics/search.png" width="640" height="414" alt="Search for debian with six available files and a 4.7GB DVD image in grey"></p>
+    <p>Click a column heading to sort the results. Click again to reverse the order. Choose Filter from the Search menu to narrow the list by name, extension, size in bytes or availability. Clear the filter to see all the results again.</p>
+    <p>Files with the same SHA-1 checksum and size normally appear together. Use Result, Show/hide sources to see the individual copies. Choose File info for the full name, size, checksums and hosts. The list marks files you share and those still in the download list, including completed downloads.</p>
+    <p><img src="pics/search.png" width="640" height="425" alt="Search results with three sources grouped in the first row"></p>
     <p>These are example results with made-up addresses. For a first download, pick a small file and check that you have room for it.</p>
     <p>The Info column tells you about the computer that has the file.</p>
     <dl>
@@ -45,21 +47,26 @@
 
     <h3>Magnet links</h3>
     <p>Paste a <code>magnet:?</code> link into the search box and press Return. CocoGnut searches for the file by checksum, even if people have given it different names. Choose a result and download it in the usual way. Opening a link doesn't start a download.</p>
-    <p>The search box takes links up to 2,048 characters long. If CocoGnut is already running, it can also accept short links sent directly by other applications using OpenURL.</p>
+    <p>The search box takes links up to 2,048 characters long. You can also drag a text or URI file containing a link to the main window. If CocoGnut is already running, it can accept short links sent directly by other applications using OpenURL.</p>
+    <p>On systems with AcornURI, open the directory containing <code>!CocoGnut</code> in the Filer first. If no other application handles magnet links, AcornURI can then start CocoGnut for you.</p>
+    <p>To start CocoGnut from a script, run <code>&lt;CocoGnut$Dir&gt;.!RunImage</code> with one quoted magnet link after setting up the modules and Wimp slot as in <code>!Run</code>. Only put trusted text on a command line. If CocoGnut is already running or the link came from a website, paste it into Search instead.</p>
+    <p>Use Result, Copy magnet to put a link on the clipboard. To copy a link for a file you're sharing, drag the file from the Filer to the CocoGnut icon on the icon bar. The file must already have a checksum.</p>
     <p>The link needs a Gnutella SHA-1 checksum (<code>urn:sha1:</code>) or a bitprint (<code>urn:bitprint:</code>). A BitTorrent link with only a torrent hash won't work. Some parts of the Gnutella network don't pass on checksum searches, so you may find fewer results than when searching by name.</p>
 
     <h2 id="downloads">Downloads</h2>
     <p>The top half of the Downloads window lists files that are being downloaded or have finished. The bottom half is the queue. Files are usually queued because the other computer was busy or could not be reached, and CocoGnut tries them again later. Press Menu over a download to start it at once, cancel it or restart it.</p>
+    <p>Pause keeps the part already on disc and puts the download in the queue. It stays paused even if you quit and start CocoGnut again. Choose Resume in the queue to carry on.</p>
+    <p>During a transfer, 2/3 means two sources are active out of three known. The time left is an estimate in minutes and seconds. Choose Properties to see what each computer is sending and how far the checks have got. Open folder shows the directory in the Filer. Clear Completed removes entries from the list, not files from disc.</p>
     <h3>Downloading from several people at once</h3>
     <p>Choose one result as usual. If several people have the same file, CocoGnut can ask each of them for a different part. You see one download, and cancelling it stops all the parts.</p>
     <p>CocoGnut looks for results with the same size and SHA-1 checksum, even if the names differ. A matching name alone isn't enough. It can only fetch parts from computers it can reach directly. If there's only one suitable source, or there's 64KB or less left to fetch, the download works as before.</p>
     <p>For popular files, give the search a few seconds to find more copies before choosing Download. A new result won't interrupt a download already in progress, but it can help on the next attempt.</p>
-    <p>By default CocoGnut uses up to three sources per file. To use just one, choose Configure from the icon bar menu, set <code>MaxSourcesPerDownload=1</code>, save the file and restart CocoGnut. If the line is missing, add it in the Downloading section.</p>
+    <p>By default CocoGnut uses up to three sources per file. To use just one, choose Configure from the icon bar menu, set the number of sources per file to 1 and click Save.</p>
     <h3>Resuming and checking files</h3>
     <p>A bitprint includes a second checksum called a Tiger Tree Hash. If a source supplies the matching tree, CocoGnut can check individual pieces as they arrive instead of waiting until the end to spot damage. If it can't get the tree, it can still check the finished file against the bitprint.</p>
     <p>CocoGnut asks for the tree when it knows the Tiger checksum before connecting directly to a source. If it first learns about the tree in the reply to a file request, it can use it on a later attempt. It doesn't interrupt a transfer just to fetch the tree.</p>
     <p>CocoGnut writes the parts to disc in order. If you quit, any parts still waiting in memory will need downloading again. The next attempt starts at the end of the file on disc.</p>
-    <p>If a sender takes more than a minute to send 4KB, CocoGnut breaks that connection and keeps the partial file. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails either checksum stays in <code>Downloading</code>. For a SHA-1 failure, CocoGnut adds <code>-bad</code> to the name if it can do so without replacing another file.</p>
+    <p>By default, if a sender takes more than a minute to send 4KB, CocoGnut breaks that connection and keeps the partial file. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails either checksum stays in <code>Downloading</code>. For a SHA-1 failure, CocoGnut adds <code>-bad</code> to the name if it can do so without replacing another file.</p>
     <p>If <code>Complete</code> already has a file of the same name, the new one gets a number, such as <code>Song-2/mp3</code>.</p>
     <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 
@@ -68,6 +75,7 @@
     <p>Only share files that you have the right to pass on. Other people on the network can see your IP address.</p>
 
     <h2 id="window">The main window</h2>
+    <p>Drag the bottom right corner to resize the window or use the toggle size icon to fill the screen. A wider window gives more room to filenames. To change a column's width, drag the line between two headings. The title shows the combined download and upload speeds.</p>
     <dl>
       <dt>Gnutellanet</dt><dd>The computers you are connected to. CocoGnut connects to a few well-connected ones, known as ultrapeers, and they pass your searches on. The default is three and the most it will use is four. CocoGnut looks for ultrapeers on different networks, so it may take a while to fill the list.</dd>
       <dt>Uploads and Downloads</dt><dd>Files on their way out and in.</dd>
@@ -77,7 +85,8 @@
     <p>The icons at the bottom left show, in order, the state of your connections, whether a firewall is blocking connections to you, whether your shared files are ready, and the numbers of downloads and uploads.</p>
 
     <h2 id="config">Configuration</h2>
-    <p>Choose Configure from the icon bar menu to edit the settings. Each line is an option, an equals sign and a value. These are the ones you may want to change.</p>
+    <p>Choose Configure from the icon bar menu. Click Save to apply your changes. Speed limits take effect straight away. Changes to source and connection limits don't disconnect existing transfers.</p>
+    <p>Choose Advanced (text) to edit the Choices file directly, for example to change directories or add shares. Save the file and restart CocoGnut after editing it by hand. Each line is an option, an equals sign and a value. For switches, 1 means on and 0 means off.</p>
     <table>
       <tr><th scope="row"><code>Port</code></th><td>The TCP port that others connect to, normally 6346. Forward it on your router if you can.</td></tr>
       <tr><th scope="row"><code>AllowIncoming</code></th><td>Set to 0 to refuse all incoming connections.</td></tr>
@@ -85,6 +94,15 @@
       <tr><th scope="row"><code>DirectoryDownloading</code></th><td>Where unfinished downloads are kept.</td></tr>
       <tr><th scope="row"><code>DirectoryComplete</code></th><td>Where finished downloads go.</td></tr>
       <tr><th scope="row"><code>MaxSourcesPerDownload</code></th><td>How many computers to use for one file, from 1 to 8. The default is 3.</td></tr>
+      <tr><th scope="row"><code>MaxDownloadSpeed</code><br><code>MaxUploadSpeed</code></th><td>Separate limits for all incoming and outgoing file data, in KiB per second. Both default to 0 (unlimited). These limits don't include network messages, headers or Tiger trees.</td></tr>
+      <tr><th scope="row"><code>DownloadTimeout</code></th><td>Seconds to allow for 4KB of progress, from 5 to 3600. Normally 60.</td></tr>
+      <tr><th scope="row"><code>UseTigerTrees</code></th><td>Normally on. Turn off to skip fetching trees for individual pieces. This doesn't turn off final checksum checks.</td></tr>
+      <tr><th scope="row"><code>AutoClearCompleted</code></th><td>Remove finished downloads from the list automatically. Normally off.</td></tr>
+      <tr><th scope="row"><code>GroupResults</code></th><td>Show matching copies together. Normally on.</td></tr>
+      <tr><th scope="row"><code>HideUnavailable</code></th><td>Hide busy hosts and those needing a push connection. Normally off.</td></tr>
+      <tr><th scope="row"><code>RememberSearches</code></th><td>Reopen searches on startup. Switch off to forget searches when you quit.</td></tr>
+      <tr><th scope="row"><code>RememberWindowPosition</code></th><td>Keep the main window's position, size and column widths between sessions. Normally on.</td></tr>
+      <tr><th scope="row"><code>ShowFiletypeSprites</code><br><code>ShowProgressBars</code></th><td>Show filetype icons in search results and progress bars in Downloads. Both are normally on.</td></tr>
       <tr><th scope="row"><code>MaxDownloads</code></th><td>The total number of download connections, normally 32. A file using three sources takes three places. The maximum is 64.</td></tr>
       <tr><th scope="row"><code>MaxSingleHost</code></th><td>How many download connections to allow to the same IP address across all files. The default is 1.</td></tr>
       <tr><th scope="row"><code>MaxUploads</code></th><td>The most uploads to allow at once.</td></tr>

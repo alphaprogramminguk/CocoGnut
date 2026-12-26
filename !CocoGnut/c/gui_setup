@@ -2,6 +2,7 @@
 
 #include "cocognut.h"
 #include "gui_setup.h"
+#include "desktop.h"
 
 #include "main.h"
 #include "gui_main.h"
@@ -69,16 +70,16 @@ void setupMenus(icon_handle baricon)
     ref->menu.search = Menu_New("Current Searches", menu);
 
     // Create 'This Search' -> 'Result' submenu
-    strcpy(menu, "Download");
+    strcpy(menu, "Download,File info...,Copy magnet,Show/hide sources");
     ref->menu.thissearchsub = Menu_New("Result", menu);
 
     // Create 'This Search' menu
-    strcpy(menu, "Result|Close Search,Clear Search");
+    strcpy(menu, "Result|Close Search,Clear Search|Filter...");
     ref->menu.thissearch = Menu_New("Search", menu);
     Menu_AddSubMenu(ref->menu.thissearch, 0, ref->menu.thissearchsub);
 
     // Create 'Active download' -> 'Download' submenu
-    strcpy(menu, "Cancel Download,Restart Download,Return To Queue");
+    strcpy(menu, "Cancel Download,Restart Download,Return To Queue,Pause,Properties...,Open folder");
     ref->menu.downloadsub = Menu_New("Download", menu);
 
     // Create 'Active download' menu
@@ -87,7 +88,7 @@ void setupMenus(icon_handle baricon)
     Menu_AddSubMenu(ref->menu.download, 0, ref->menu.downloadsub);
 
     // Create 'Queued download' -> 'Queued download' submenu
-    strcpy(menu, "Start Now,Cancel Download");
+    strcpy(menu, "Start Now,Cancel Download,Pause,Resume,Properties...,Open folder");
     ref->menu.downqueuesub = Menu_New("Queue", menu);
 
     // Create 'Queued download' menu
@@ -110,6 +111,8 @@ void setupMenus(icon_handle baricon)
   // Catch iconbar clicks
 
   Event_Claim(event_CLICK, -2, baricon, click, ref);
+  Event_Claim(event_USERDRAG, event_ANY, event_ANY, desktopDrag, ref);
+  Event_Claim(event_REDRAW, event_ANY, event_ANY, desktopRedraw, ref);
 
   // And menu clicks
 
@@ -178,26 +181,10 @@ void setupMenus(icon_handle baricon)
 
 void setupWindows(void)
 {
-  // Load templates
-
-  if (ref->gnet.settings.pro)
-    ref->win.main     = Window_Create("mainpro", 39);
-  else
-    ref->win.main     = Window_Create("main", 39);
-
-  // Make the main window a pane
-
-  //#ifndef ENABLE_RESIZE
-  //  Event_Claim(event_OPEN, ref->win.main, event_ANY,
-  //              pollOpenWindow, ref);
-  //#endif
-
+  ref->win.main = Window_Create(ref->gnet.settings.pro ? "mainpro" : "main", 128);
   Pane2_AddMain(ref->win.main);
-
-  #ifdef ENABLE_RESIZE
-    Event_Claim(event_OPEN, ref->win.main, event_ANY,
-                pollOpenWindow, ref);
-  #endif
+  // DeskLib dispatches the most recent specific claim first.
+  Event_Claim(event_OPEN, ref->win.main, event_ANY, pollOpenWindow, ref);
 
   // Open the current windows
 

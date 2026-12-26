@@ -1,6 +1,9 @@
 Set CocoGnut$Dir <Obey$Dir>
 Iconsprites <CocoGnut$Dir>.!Sprites
 
+| AcornURI launches this fixed command, then rebroadcasts the pending URI.
+If "<Alias$Open_URI_magnet>" = "" Then Set Alias$Open_URI_magnet Run <CocoGnut$Dir>.!Run
+
 Set CocoGnut$Help <CocoGnut$Dir>.Manual.index/html
 Set CocoGnut$Version "2.0.0"
 Set CocoGnut$Web "https://alpha-programming.co.uk/software/cocognut/"

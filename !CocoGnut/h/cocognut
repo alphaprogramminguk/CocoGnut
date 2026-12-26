@@ -613,28 +613,7 @@ struct settings
     int   retry_error;              // Couldn't connect
   };
 
-// Individual search result array
-
-struct result
-  {
-    char   *filename;           // The filename as it was sent (UTF-8)
-    char   *localname;          // The same in our alphabet, to display
-    char   *fontname;           // For the UTF-8 font if that shows more, or NULL
-    int    index;               // The index on the host
-    long long size;             // File size in bytes
-    int    ip;                  // IP address in host byte order
-    int    port;                // Port number
-    char   selected;            // Whether it is selected (GUI only)
-    int    speed;               // Speeds (not regularly used)
-    char   info[3];             // P for push, B for busy
-    char   vendor[5];           // 4 byte vendor string (plus NULL)
-    char   flagPush;            // Whether the servent is Push only
-    char   flagBusy;            // Whether the servent is Busy
-    char   iptext[16];          // A textual representation of the IP
-    struct gnet_id serventid;   // 16 byte Gnutella UID
-    char   sha1[WIRE_SHA1];     // Hash of the file, or ""
-    struct tthRoot root;
-  };
+#include "resultview.h"
 
 #define FLAG_PUSH         1
 #define FLAG_BUSY         4
@@ -656,6 +635,7 @@ struct search
     int            windowpos;     // Y position of the window
     struct result  *array;        // The actual array
     struct magnet magnet;
+    int sort;                  // Signed column + 1, zero for arrival order
   };
 
 // Current downloads array
@@ -673,6 +653,7 @@ struct download
     char   *fontname;         // For the UTF-8 font if that shows more, or NULL
     char   *filename_riscos;  // RISC OS-converted filename only
     char   *pathname;         // Full path filename of the song
+    char   *destination;      // Pending Filer_Action destination
     int    index;             // Index of the song
     char   flagPush;
     char   flagBusy;
@@ -689,6 +670,8 @@ struct download
     // Queuing / retrying
 
     char   queued;            // Is this download currently queued?
+    char   paused;
+    char   limited;           // Filled the last restricted allowance
     int    retry;             // Time when we next must retry
     int    retries;           // How many retries we've had
 
@@ -747,6 +730,8 @@ struct upload
     unsigned int rangeFrom;   // #bytes into the file to start from
     unsigned int rangeTo;     // #bytes to end at
     unsigned int currPos;     // #bytes of the range that were sent
+    struct meter meter;
+    char   limited;
 
     // Upload buffer
 

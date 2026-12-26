@@ -1,0 +1,16 @@
+#ifndef COCOGNUT_LAYOUT_H
+#define COCOGNUT_LAYOUT_H
+
+extern void layoutOpen(window_openblock *request);
+extern void layoutRemove(void);
+extern void layoutExtent(window_handle win, int height);
+extern int layoutWidth(void);
+extern int layoutHeight(void);
+extern int layoutSearchRows(void);
+extern int layoutEdge(int type, int index);
+extern int layoutColumn(event_pollblock *event);
+extern BOOL layoutClick(event_pollblock *event);
+extern BOOL layoutDrag(event_pollblock *event);
+extern void layoutSave(void);
+
+#endif

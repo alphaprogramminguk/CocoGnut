@@ -265,13 +265,9 @@ int databaseQueryAndFinalise(char *sql)
 
   returnval = databaseQuery(sql, &vm);
 
+  // SQLite 2 returns no executable VM when an index already exists.
   if (returnval != SQLITE_OK)
-  {
-    // Query failed
-
-    databaseDiscardAndFinalise(vm, NULL);
     return returnval;
-  }
 
   returnval = databaseDiscardAndFinaliseReport(vm, NULL);
 
@@ -306,7 +302,7 @@ int databaseCreateTable(char *sql)
   {
     // Table already exists
 
-    databaseFinalise(vm, NULL);
+    sqlite_freemem(errmsg);
   }
   else if (returnval == SQLITE_OK)
   {
@@ -325,8 +321,6 @@ int databaseCreateTable(char *sql)
   else
   {
     // We've had an error
-
-    databaseFinalise(vm, NULL);
 
     errorReport(0, "Error from database (%d) - %s", returnval, errmsg);
     sqlite_freemem(errmsg);
@@ -388,6 +382,11 @@ void setupDatabase(void)
   {
     errorReport(0, "Unable to create index on the database - ignoring");
   }
+
+  // Visible search results look up shared files by content, not filename.
+  ret = databaseQueryAndFinalise("CREATE INDEX fileHash ON file(sha1,size)");
+  if (ret != SQLITE_OK && ret != SQLITE_ERROR)
+    errorReport(0, "Unable to create the shared file hash index");
 
   // Versions before 2.0.0 calculated the wrong hashes, so have them all done
   // again, once. Also try again with files that could not be read

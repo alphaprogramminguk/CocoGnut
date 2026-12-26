@@ -1,0 +1,14 @@
+#ifndef COCOGNUT_CHOICES_H
+#define COCOGNUT_CHOICES_H
+
+enum { DLG_LABEL, DLG_BUTTON, DLG_NUMBER, DLG_TEXT, DLG_TICK };
+
+// Offsets from top left, height 44. Keep title and text alive until deletion.
+extern window_handle dialogCreate(char *title, int width, int height);
+extern icon_handle dialogIcon(window_handle w, int x, int top, int width,
+                              char *text, int size, int kind);
+extern void choicesApply(void);
+extern void choicesOpen(void (*refresh)(void));
+extern BOOL choicesEvent(event_pollblock *event);
+
+#endif
