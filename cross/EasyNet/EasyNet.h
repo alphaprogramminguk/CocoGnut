@@ -14,6 +14,7 @@
 #define ENET_CONNECTIONREFUSED  -6
 #define ENET_ADDRESSINUSE       -7
 #define ENET_NOCONNECTION       -8
+#define ENET_TLSFAILED          -9
 #define ENET_NOTCONNECTED     -253
 #define ENET_BADHANDLE        -254
 #define ENET_NOMEMORY         -255
@@ -27,12 +28,23 @@ extern int netConnectToHost(const char *host, int port);
 extern int netCheckConnectionState(int sock);
 extern void netCloseSocket(int sock);
 
+/* Peer encryption, NOT identity verification. Start on an outgoing or
+   accepted stream, or exactly at a plaintext upgrade boundary. Poll
+   netCheckConnectionState until connected; close on any failure. */
+extern int netStartTLS(int sock, int server);
+extern int netEncrypted(int sock);
+/* Peek before starting TLS: 1 handshake, 0 plaintext, 2 wait, < 0 error. */
+extern int netDetectTLS(int sock);
+
 /* address may be NULL for all interfaces */
 extern int netListen(const char *address, int port);
 /* Returns ENET_NOCONNECTION if nobody is waiting */
 extern int netAccept(int sock);
 
-/* Bytes transferred, 0 if it would block, < 0 on error */
+/* Bytes transferred, 0 if it would block, < 0 on error. Keep retrying
+   unsent data in order, even when reads stall. TLS can commit the original
+   record on a shorter retry; each call credits at most length bytes.
+   The address and length may change, but not the unsent stream contents. */
 extern int netSendData(int sock, const void *buffer, int length);
 extern int netReadData(int sock, void *buffer, int length);
 

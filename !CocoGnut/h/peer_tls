@@ -1,0 +1,12 @@
+#ifndef COCOGNUT_PEER_TLS_H
+#define COCOGNUT_PEER_TLS_H
+
+extern void peerTLSInit(int mode);
+extern int peerTLSMode(void);
+extern void peerTLSHint(int ip, int port);
+extern int peerConnect(int ip, int port);
+extern int peerEncrypted(int socket);
+extern int peerUpgrade(int socket, int server);
+extern int peerAcceptTLS(int socket, int *stage);
+
+#endif

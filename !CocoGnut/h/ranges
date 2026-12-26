@@ -12,6 +12,24 @@
 #define TIMEOUT_TRANS_CONNECT 6000
 #define TIMEOUT_TRANS_DATA 6000
 
+struct sourceScore
+{
+  unsigned int rate, failures, until;
+  int cooling, whole, tried;
+};
+
+struct sourceSample
+{
+  unsigned int last, elapsed, bytes, quiet;
+  int slow;
+};
+
+// Reservations belonging to other downloads, not the file being scheduled.
+struct sourceSlots
+{
+  int *used, count, total, single, limit;
+};
+
 struct sources
 {
   struct wireHost host[MAX_CANDIDATES];
@@ -22,6 +40,8 @@ struct sources
   int ignoreHints;
   unsigned int timeout; // Data timeout in centiseconds, or zero for default
   struct meter meter, stats[MAX_CANDIDATES], push;
+  struct sourceScore score[MAX_CANDIDATES];
+  const char *lastSwitch;
 };
 
 struct ranges;
@@ -33,6 +53,14 @@ extern int sourceLimit(const char *text);
 extern int sourceMatchRoot(struct sources *s, const struct tthRoot *offer);
 extern void sourceDropHint(struct sources *s);
 extern void sourceAdd(struct sources *s, int ip, int port, int busy);
+extern void sourceFailed(struct sources *s, int ip, unsigned int now);
+extern void sourceWhole(struct sources *s, int ip);
+extern void sourceObserve(struct sources *s, int ip, struct sourceSample *sample,
+                          unsigned int now, unsigned int bytes, int limited);
+extern int sourceChoose(struct sources *s, const struct sourceSlots *slots,
+                        unsigned int now, struct wireHost *out, int rangesOnly,
+                        const int *reserved, int count);
+extern int sourceReplace(struct sources *s, int ip, int other, const struct sourceSample *sample);
 extern int sourceSelect(const struct sources *s, const int *used, int count,
                         int total, int single, struct wireHost *out, int limit);
 extern void sourceAdvance(struct sources *s, const struct wireHost *hosts, int count);
@@ -45,12 +73,13 @@ extern int rangesActive(const struct ranges *r);
 extern int rangesReaders(const struct ranges *r);
 extern int rangesPeers(const struct ranges *r, struct wireHost *out);
 extern unsigned int rangesOffset(const struct ranges *r, int ip);
+extern int rangesSocket(const struct ranges *r, int ip);
 extern void sourceReceived(struct sources *s, int ip, int length);
 extern enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
                                    const char *version, const char *hash,
                                    int file, unsigned int *received,
                                    struct wireHost *fallback, struct pieces *pieces,
-                                   struct sources *sources);
+                                   struct sources *sources, const struct sourceSlots *slots);
 extern void rangesFree(struct ranges *r);
 
 static inline unsigned int downloadTimeout(int seconds)

@@ -338,8 +338,9 @@ int newUpload(int index, int ip)
   // Allocate room for buffer
 
   upload->buf       = (char *)malloc(UPLOAD_BUFFER);
-  upload->bufSize   = UPLOAD_BUFFER;
+  upload->bufSize   = 0;
   upload->bufPos    = 0;
+  upload->control   = FALSE;
 
   if (upload->buf == NULL)
   {
@@ -488,7 +489,7 @@ void uploadHeadersReceived(int num)
   // Called when we have received all the headers from a GET request
 
   int               partial, ul_max;
-  char              send[512], hash[WIRE_SHA1], *filename;
+  char              send[64], hash[WIRE_SHA1], *filename;
   struct wireWriter w;
   struct upload *upload;
 
@@ -568,7 +569,7 @@ void uploadHeadersReceived(int num)
 
   partial = upload->rangeTo - upload->rangeFrom != upload->file->size;
 
-  wireWriterInit(&w, send, sizeof(send));
+  wireWriterInit(&w, upload->buf, UPLOAD_BUFFER);
 
   wirePrintf(&w, "HTTP/1.0 %s\r\n" \
                  "Server: CocoGnut " VERSION "\r\n" \
@@ -586,18 +587,17 @@ void uploadHeadersReceived(int num)
 
   wirePrintf(&w, "Connection: close\r\n\r\n");
 
-  debug(DEBUG_TRANSFER, DEBUG_DATAHEADER, "Sending upload header:\n%s\n",
-         send);
-
-  // If we don't manage to send all the data...
-
-  if (transferSendData(num, send, w.length, ICON_UPLOADS, FALSE) !=
-      w.length)
+  if (w.bad)
+  {
+    uploadCloseConnection(num, "Header too long");
     return;
+  }
 
-  // Preload some file data
-
-  uploadFillBuffer(num);
+  debug(DEBUG_TRANSFER, DEBUG_DATAHEADER, "Sending upload header:\n%s\n",
+        upload->buf);
+  upload->bufPos = 0;
+  upload->bufSize = w.length;
+  upload->control = TRUE;
 
   setTransferStatusText(num, "Initialising...", ICON_UPLOADS);
 }
@@ -785,7 +785,7 @@ void uploadConnectedSocket(int num)
 {
   // Called when a push upload socket has connected
 
-  char          *sendString, serventID[33], *uri = NULL, *name = NULL;
+  char          serventID[33], *uri = NULL, *name = NULL;
   int           stringLen;
   struct upload *upload;
 
@@ -812,26 +812,20 @@ void uploadConnectedSocket(int num)
 
   // Need to send GIV string
 
-  stringLen  = 4 + 16 + 1 + 32 + 1 + (uri ? strlen(uri) : 0) + 3;
-  sendString = malloc(stringLen);
-
-  if (sendString == NULL)
+  stringLen = snprintf(upload->buf, UPLOAD_BUFFER, "GIV %d:%s/%s\n\n",
+                       upload->filenum, serventID, uri ? uri : "");
+  free(uri);
+  if (stringLen < 0 || stringLen >= UPLOAD_BUFFER)
   {
-    free(uri);
-    uploadCloseConnection(num, "Out of memory");
+    uploadCloseConnection(num, "GIV too long");
     return;
   }
 
-  stringLen = sprintf(sendString, "GIV %d:%s/%s\n\n",
-                      upload->filenum, serventID, uri ? uri : "");
-
   debug(DEBUG_TRANSFER, DEBUG_DATAHEADER,
-        "Outputting GIV string (%d bytes): %s\n", stringLen, sendString);
-
-  transferSendData(num, sendString, stringLen, ICON_UPLOADS, FALSE);
-
-  free(uri);
-  free(sendString);
+        "Outputting GIV string (%d bytes): %s\n", stringLen, upload->buf);
+  upload->bufPos = 0;
+  upload->bufSize = stringLen;
+  upload->control = TRUE;
 }
 
 void clearUpload(int num)

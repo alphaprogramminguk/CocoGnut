@@ -4,6 +4,7 @@
 #include "filestore.h"
 
 #include "connection_lib.h"
+#include "peer_tls.h"
 #include "search.h"
 #include "gnet_route.h"
 #include "database.h"
@@ -491,9 +492,7 @@ static int filestoreAddHit(struct wireWriter *w, int fileID)
 
   filestoreFreeFile(file);
 
-  // Leave space for the end of the message
-
-  if (w->bad || w->size - w->length < 7 + 16)
+  if (w->bad)
   {
     w->length = length;
     w->bad    = FALSE;
@@ -516,6 +515,7 @@ void filestoreCheckQuery(int num, const struct wireHeader *head,
   struct file       *file;
   struct wireWriter w;
   static char       packet[16384];
+  int               ggep = peerTLSMode() ? FLAG_GGEP : 0;
 
   firewalled = ref->gnet.firewalled || ref->gnet.port == 0;
 
@@ -545,7 +545,8 @@ void filestoreCheckQuery(int num, const struct wireHeader *head,
 
   // Start the QueryHit, with no hits in it as yet
 
-  wireWriterInit(&w, packet, sizeof(packet));
+  // Reserve the open descriptor, optional GGEP marker and servent ID.
+  wireWriterInit(&w, packet, sizeof(packet) - 7 - 16 - (ggep ? WIRE_TLS_BYTES : 0));
   wireWriteHeader(&w, &head->id, DESCRIPTOR_QUERYHIT, head->hops + 2, 0);
   wireWrite8(&w, 0);
   wireWrite16(&w, ref->gnet.port);
@@ -609,12 +610,15 @@ void filestoreCheckQuery(int num, const struct wireHeader *head,
   // Which flags mean something is in the first byte, and their values in the
   // second. The push flag is the exception, with the two swapped
 
+  w.size = sizeof(packet);
   wireWriteBytes(&w, "COCO", 4);
   wireWrite8(&w, 2);
-  wireWrite8(&w, FLAG_BUSY | (firewalled ? FLAG_PUSH : 0));
-  wireWrite8(&w, FLAG_PUSH |
+  wireWrite8(&w, FLAG_BUSY | ggep | (firewalled ? FLAG_PUSH : 0));
+  wireWrite8(&w, FLAG_PUSH | ggep |
              (ref->gnet.uploads >= ref->gnet.settings.ul_max ? FLAG_BUSY
                                                              : 0));
+  if (ggep)
+    wireWriteTLS(&w);
   wireWriteBytes(&w, &ref->gnet.serventid, sizeof(struct gnet_id));
 
   if (sendMessage(num, &w))

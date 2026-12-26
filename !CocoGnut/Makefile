@@ -1,4 +1,6 @@
 # Makefile for project CocoGnut
+# The cross-build uses the object list below. The native EasyGCC rules are
+# archival only: they predate the replacement EasyNet and OpenSSL libraries.
 # Generated on Wed,09 Oct 2002.17:56:24 by EasyGCC (0.1.3.1 [Beta 5] (31 Jan 2002))
 # Contact: easygcc@melotech.co.uk
 
@@ -11,7 +13,7 @@ objs =  o.bigfile o.charset o.namefont o.connection_lib o.download o.gnet_con_in
 	o.statesave o.timeout o.debug o.gnet_core o.security o.help \
 	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor \
 	o.ranges o.tth o.thex o.pieces o.magnet o.magnetio o.bandwidth \
-	o.options o.choices o.layout o.resultview o.details o.desktop
+	o.options o.choices o.layout o.resultview o.details o.desktop o.diagnostics o.discovery o.peer_tls
 
 # Compile options:
 #linkopts	= -mlibscl Desk:^.o.Desk -o !RunImage
@@ -69,6 +71,15 @@ o.download:	c.download
 
 o.desktop:	c.desktop
 		gcc $(compileropts) $(warnopts) -c -o desktop.o c.desktop
+
+o.peer_tls:	c.peer_tls
+		gcc $(compileropts) $(warnopts) -c -o peer_tls.o c.peer_tls
+
+o.discovery:	c.discovery
+		gcc $(compileropts) $(warnopts) -c -o discovery.o c.discovery
+
+o.diagnostics:	c.diagnostics
+		gcc $(compileropts) $(warnopts) -c -o diagnostics.o c.diagnostics
 
 o.details:	c.details
 		gcc $(compileropts) $(warnopts) -c -o details.o c.details

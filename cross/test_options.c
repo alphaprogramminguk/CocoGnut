@@ -45,16 +45,18 @@ int main(void)
   const char *saved = "Version=122\r\nMaxUploadsSingleHost=2\r\nMaxUploads=4\r\n"
                       "| MaxUploads=9\r\nDirUpload=A\r\nDirUpload=B\r\n"
                       "MaxDownloads=24\r\nMaxSingleHost=1\r\nUnrelated=edit\r\n"
-                      "DownloadTimeout=120\r\nUseTigerTrees=0\r\n";
+                      "DownloadTimeout=120\r\nUseTigerTrees=0\r\nFindMoreSources=1\r\n";
   int values[OPTION_COUNT], i;
   assert(mkdtemp(dir) && chdir(dir) == 0);
   writeFile(CHOICES_FILE, old);
   load();
   assert(options.uploads == 1 && options.uploadSingle == 2 && options.sources == 3);
+  assert(options.tls == 1 && optionNumber(indexOf(&options.tls), "2") == 2);
+  assert(optionNumber(indexOf(&options.tls), "3") == -1);
   assert(options.tiger && options.timeout == 60 && !options.downloadSpeed &&
          !options.uploadSpeed && !options.autoClear && options.group &&
          !options.hideUnavailable && options.rememberSearches &&
-         options.rememberWindow && options.sprites && options.progress);
+         options.rememberWindow && options.sprites && options.progress && !options.discovery);
   for (i = 0; i < OPTION_COUNT; i++)
   {
     values[i] = *fields[i].value;
@@ -64,6 +66,7 @@ int main(void)
   writeFile(CHOICES_FILE, edited);
   values[indexOf(&options.uploads)] = 4;
   values[indexOf(&options.tiger)] = 0;
+  values[indexOf(&options.discovery)] = 1;
   values[indexOf(&options.timeout)] = 4;
   assert(!optionsSave(values));
   checkFile(CHOICES_FILE, edited);
@@ -86,6 +89,7 @@ int main(void)
   checkFile(CHOICES_FILE, edited);
   assert(options.tiger && options.timeout == 60 && options.uploads == 1);
   assert(optionsSave(values));
+  assert(options.discovery);
   checkFile(CHOICES_FILE, saved);
   assert(!options.tiger && options.timeout == 120 && options.uploads == 4);
   load();

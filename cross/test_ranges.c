@@ -14,7 +14,7 @@ static struct wireHost hosts[MAX_SOURCES];
 static struct sources s;
 static struct response {
   unsigned int start, end, sent;
-  int open, ip, line;
+  int open, ip, line, sends;
 } replies[32];
 static int requests, opened, tick, writeError, drop, stall, refuse;
 static unsigned int prefix, size, disk;
@@ -23,6 +23,7 @@ static int badLine;
 static unsigned char sample[4 * RANGE_BYTES + 123], body[1024];
 static unsigned int bodySize;
 static int fetching, damage, truncateError;
+static int fragment, busyFirst, trickle;
 static struct tthRoot root;
 static struct pieces *tree;
 
@@ -59,6 +60,17 @@ int socketSendData(int s, void *data, int length)
   assert(length < (int)sizeof(request));
   memcpy(request, data, length);
   request[length] = 0;
+  if (fragment) {
+    if (!p->sends++) {
+      assert(!strncmp(request, "GET ", 4));
+      return 4;
+    }
+    assert(!strncmp(request, "/uri-res/", 9));
+    if (p->sends == 2 || fragment == 2)
+      return 0;
+    memmove(request + 4, request, length + 1);
+    memcpy(request, "GET ", 4);
+  }
   if (fetching) {
     assert(strstr(request, "GET /uri-res/N2X?urn:sha1:" HASH " HTTP/1.0\r\n") == request);
     assert(strstr(request, "\r\nConnection: close\r\n") && !strstr(request, "Range:"));
@@ -84,7 +96,9 @@ int socketReadLine(int s, void *buf, int cap, char eol, int *status, int *length
   int line = p->line++;
   assert(eol == 1 && p->open);
   *status = 1;
-  if (bad && line == badLine)
+  if (!s && busyFirst && !line)
+    snprintf(buf, cap, "HTTP/1.1 503 Busy\r");
+  else if (bad && line == badLine)
     snprintf(buf, cap, "%s", bad);
   else if (fetching) {
     const char *headers[] = {"HTTP/1.1 200 OK\r", "Content-Type: application/dime\r",
@@ -121,7 +135,9 @@ int socketReadData(int s, void *buf, int length)
     p->sent += length;
     return length;
   }
-  if (!s && (drop || stall || tick < 25))
+  if (!s && trickle)
+    length = 32;
+  else if (!s && (drop || stall || tick < 25))
     return 0;
   if (left < (unsigned int)length)
     length = left;
@@ -178,7 +194,7 @@ static void throttled(int stuck)
   bandwidthSet(1, 0);
   for (tick = 25; tick < 180 && result == RANGE_MORE; tick++) {
     bandwidthPoll(now, rangesReaders(r) != 0, 0);
-    result = rangesPoll(r, now, "test", HASH, 7, &received, &fallback, NULL, &s);
+    result = rangesPoll(r, now, "test", HASH, 7, &received, &fallback, NULL, &s, NULL);
     assert(s.meter.bytes - before <= (unsigned int)(tick - 24) * 1024);
     if (tick == 32 && !stuck)
       assert(rangesOffset(r, peers[0].ip) == replies[0].sent && replies[0].sent);
@@ -208,7 +224,7 @@ static int run(int count, enum rangeResult expected)
   disk = prefix;
   for (tick = 0; tick < 200 && result == RANGE_MORE; tick++) {
     result = rangesPoll(r, 0xfffffe00u + tick * 100, "test", HASH, 7, &received, &fallback,
-                        tree, &s);
+                        tree, &s, NULL);
     assert(received == disk);
     if (!drop && tick < 25)
       assert(received == prefix && requests <= count);
@@ -286,6 +302,113 @@ static void fetch(enum pieceResult expected)
   fetching = 0;
 }
 
+static void replacement(int mode)
+{
+  struct sources peers = {0};
+  struct sourceSlots slots = {NULL, 0, 2, 1, 2};
+  struct wireHost fallback;
+  struct ranges *r;
+  enum rangeResult result = RANGE_MORE;
+  unsigned int now = 0xfffffe00u, received = 0;
+  int i;
+  fixture();
+  fetch(PIECE_OK);
+  requests = prefix = disk = 0;
+  memset(replies, 0, sizeof(replies));
+  for (i = 0; i < 2; i++)
+    sourceAdd(&peers, hosts[i].ip, hosts[i].port, 0);
+  r = rangesStart(hosts, 2, 0, size);
+  assert(r);
+  busyFirst = mode == 1;
+  stall = mode == 2;
+  trickle = mode == 3;
+  for (tick = 0; tick < 150 && result == RANGE_MORE; tick++, now += 100) {
+    if (tick == (busyFirst ? 2 : 16))
+      sourceAdd(&peers, hosts[2].ip, 6346, 0);
+    if (!mode && tick == 36)
+      slots.limit = slots.total = 3; // Grow after the head has moved.
+    result = rangesPoll(r, now, "test", HASH, 7, &received, &fallback, tree, &peers, &slots);
+    assert(opened <= slots.limit && rangesReserved(r, NULL) <= slots.limit && disk == received);
+    if (mode && tick == (busyFirst ? 2 : 20)) {
+      assert(!replies[0].open && rangesSocket(r, hosts[0].ip) == -1);
+      assert(rangesSocket(r, hosts[2].ip) == 2 && peers.score[0].cooling);
+      assert(!disk && (busyFirst || replies[1].sent == RANGE_BYTES));
+    }
+    if (!mode && tick == 36)
+      assert(rangesActive(r) == 3);
+  }
+  assert(result == RANGE_DONE && disk == size);
+  if (mode) {
+    assert(requests == 6 && replies[2].start == 0);
+    assert(peers.meter.bytes == size + replies[0].sent);
+  }
+  rangesFree(r);
+  assert(!opened);
+  piecesFree(tree);
+  tree = NULL;
+  busyFirst = stall = trickle = 0;
+}
+
+static void ranking(void)
+{
+  struct sources peers = {0};
+  struct sourceSlots slots = {NULL, 0, 2, 1, 2};
+  struct wireHost out[2];
+  unsigned int now = UINT_MAX - 100;
+  int i;
+  for (i = 0; i < 3; i++) {
+    sourceAdd(&peers, hosts[i].ip, 6346, 0);
+    peers.score[i].rate = 1000 + i * 500;
+    peers.score[i].tried = 1;
+  }
+  assert(sourceChoose(&peers, &slots, now, out, 1, NULL, 0) == 2 && out[0].ip == hosts[2].ip);
+  sourceFailed(&peers, hosts[2].ip, now);
+  sourceFailed(&peers, hosts[0].ip, now);
+  assert(sourceChoose(&peers, &slots, now + 1499, out, 1, NULL, 0) == 1 && out[0].ip == hosts[1].ip);
+  assert(sourceChoose(&peers, &slots, now + 1500, out, 1, NULL, 0) == 2 && out[0].ip == hosts[1].ip);
+  sourceWhole(&peers, hosts[1].ip);
+  peers.excluded = 1;
+  peers.bad[0] = hosts[2].ip;
+  assert(sourceChoose(&peers, &slots, now + 1600, out, 1, NULL, 0) == 1 && out[0].ip == hosts[0].ip);
+  sourceAdd(&peers, hosts[3].ip, 6346, 0);
+  assert(sourceChoose(&peers, &slots, now + 1600, out, 1, NULL, 0) == 2 && out[0].ip == hosts[3].ip);
+}
+
+static void changeLimits(void)
+{
+  struct sources peers = {0};
+  struct sourceSlots slots = {NULL, 0, 3, 1, 3};
+  struct wireHost fallback;
+  struct ranges *r;
+  enum rangeResult result = RANGE_MORE;
+  unsigned int received;
+  int i;
+  size = 0xfffffffeu;
+  disk = received = prefix = size - 7 * RANGE_BYTES - 123;
+  requests = 0;
+  memset(replies, 0, sizeof(replies));
+  for (i = 0; i < 4; i++)
+    sourceAdd(&peers, hosts[i].ip, 6346, 0);
+  r = rangesStart(hosts, 3, prefix, size);
+  assert(r);
+  busyFirst = 1;
+  for (tick = 0; tick < 150 && result == RANGE_MORE; tick++) {
+    if (tick == 8)
+      slots.total = slots.limit = 2;
+    result = rangesPoll(r, 0xfffffe00u + tick * 100, "test", HASH, 7,
+                        &received, &fallback, NULL, &peers, &slots);
+    if (tick == 2)
+      assert(rangesSocket(r, hosts[3].ip) == 3 && opened == 3);
+    if (tick >= 13)
+      assert(opened <= 2 && rangesReserved(r, NULL) <= 2);
+    assert(disk == received);
+  }
+  assert(result == RANGE_DONE && disk == size && requests == 9);
+  rangesFree(r);
+  busyFirst = 0;
+  assert(!opened);
+}
+
 static void piecesTests(void)
 {
   unsigned int received, span = RANGE_BYTES * 2;
@@ -330,6 +453,11 @@ static void piecesTests(void)
   bad = "Transfer-Encoding: chunked";
   fetch(PIECE_UNAVAILABLE);
   bad = NULL;
+  fragment = 1;
+  fetch(PIECE_OK);
+  assert(replies[0].sends == 3);
+  piecesFree(tree);
+  fragment = 0;
   body[bodySize - 1] ^= 1;
   fetch(PIECE_UNAVAILABLE);
   body[bodySize - 1] ^= 1;
@@ -409,9 +537,11 @@ int main(void)
   {
     struct sources busy = {0};
     sourceAdd(&busy, s.host[0].ip, port, 1);
+    sourceFailed(&busy, s.host[0].ip, 50);
     sourceReceived(&busy, s.host[0].ip, 42);
     sourceAdd(&busy, s.host[1].ip, port, 0);
     assert(!busy.stats[0].bytes && busy.stats[1].bytes == 42);
+    assert(!busy.score[0].cooling && busy.score[1].until == 1550);
     sourceAdd(&busy, s.host[0].ip, port, 0);
     sourceReceived(&busy, 0, 7);
     assert(busy.stats[1].bytes == 42 && busy.push.bytes == 7 && busy.meter.bytes == 49);
@@ -430,15 +560,24 @@ int main(void)
   assert(a && b && rangesReserved(a, used) == 8 && rangesReserved(b, NULL) == 4);
   assert(sourceResume(&s, a)->ip == hosts[0].ip);
   assert(!rangesStart(hosts, 2, 0, 999999));
-  assert(rangesPoll(a, 0, "test", HASH, 7, &disk, out, NULL, NULL) == RANGE_MORE && opened == 8);
+  assert(rangesPoll(a, 0, "test", HASH, 7, &disk, out, NULL, NULL, NULL) == RANGE_MORE && opened == 8);
   rangesFree(a);
   rangesFree(b);
   assert(!opened);
 
   throttled(0);
   throttled(1);
+  ranking();
+  for (i = 0; i < 4; i++)
+    replacement(i);
+  changeLimits();
   size = 0xfffffffeu;
   prefix = size - 7 * RANGE_BYTES - 123;
+  fragment = 1;
+  run(3, RANGE_DONE);
+  fragment = 2;
+  run(2, RANGE_FAILED);
+  fragment = 0;
   run(3, RANGE_DONE);
   drop = 1;
   run(3, RANGE_DONE);

@@ -8,7 +8,7 @@ emulator, but not yet on real hardware such as a Raspberry Pi.
 
 ## Running it
 
-CocoGnut needs RISC OS 3.50 or later, with SharedUnixLibrary, CryptRandom and
+CocoGnut needs RISC OS 3.50 or later, 24MB of free memory, SharedUnixLibrary, CryptRandom and
 MimeMap (and CallASWI before RISC OS 3.70) in `!System`. Build it, copy the
 resulting `!RunImage,ff8` into `!CocoGnut`, and copy `!CocoGnut` to the RISC OS
 machine by a route that turns the `,xxx` suffixes into filetypes. The manual is
@@ -16,15 +16,23 @@ in `!CocoGnut/Manual`.
 
 ## Building it
 
-On Linux, with Docker, git and curl:
+Use the cross-build below. The old native Makefile supplies the object list,
+but its original EasyNet link rules no longer work.
+
+On Linux, with Docker, Git, curl, GCC and GNU Make:
 
     bash cross/build.sh [work directory]
 
-This downloads DeskLib, SQLite 2.8 and zlib and builds with GCCSDK GCC 4.7. The
+This downloads DeskLib, SQLite 2.8, zlib and OpenSSL 3.5.10 and builds with
+GCCSDK GCC 4.7. The first build compiles OpenSSL from checksum-verified source
+using the UnixLib patch and target in `cross/openssl`. It caches the static,
+non-PIC libraries and headers in `openssl-3.5.10-static` in the work directory.
+Remove that directory to rebuild them after changing the port. The
 result is `!RunImage,ff8` in the work directory, which is
 `~/.cache/cocognut-build` unless you name another.
 
-`bash cross/test.sh` runs the tests of the network code on Linux.
+`bash cross/test.sh` runs the network tests on Linux with the host's OpenSSL 3
+development files. Set `COCOGNUT_WORK` to the build directory if you changed it.
 
 The sources are in Latin-1, not UTF-8. Please keep them that way.
 

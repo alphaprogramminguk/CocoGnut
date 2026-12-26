@@ -4,12 +4,14 @@
 #include "gnet_route.h"
 
 #include "connection_lib.h"
+#include "peer_tls.h"
 #include "gui_main.h"
 #include "gui_monitor.h"
 #include "gnet_main.h"
 #include "gnet_hostcache.h"
 #include "gnet_con_init.h"
 #include "search.h"
+#include "discovery.h"
 #include "magnet.h"
 #include "stats.h"
 #include "filestore.h"
@@ -279,12 +281,11 @@ void receivedQueryHit(int num, const struct wireHeader *head,
         "*QueryHit* TTL = %d, Hops = %d, Hits %d, port %d\n",
         head->ttl, head->hops, hits.count, hits.port);
 
-  // A push for this servent must go back the way its hits came
-
-  coreSetRoute(&hits.servent, NONDESCRIPTOR_SERVENTID,
-               ref->gnet.array[num].ip, ref->gnet.array[num].port);
-
-  queryHitReturned(&head->id, &hits);
+  // Only a displayed push result needs a return route.
+  if (!discoveryReturned(&head->id, &hits) &&
+      queryHitReturned(&head->id, &hits))
+    coreSetRoute(&hits.servent, NONDESCRIPTOR_SERVENTID,
+                 ref->gnet.array[num].ip, ref->gnet.array[num].port);
 }
 
 void receivedPush(int num, struct wireReader *body)
@@ -308,7 +309,11 @@ void receivedPush(int num, struct wireReader *body)
   if (memcmp(&push.servent, &ref->gnet.serventid,
              sizeof(struct gnet_id)) == 0 &&
       wirePublicAddress(push.ip, push.port))
+  {
+    if (push.tls && push.port >= LOWEST_PORT && (int)push.index >= 0)
+      peerTLSHint(push.ip, push.port);
     uploadPushReceived(push.ip, iptext, push.port, push.index);
+  }
 }
 
                          /////////////////////////
@@ -393,7 +398,7 @@ char *sendPush(int num)
   struct gnet_id    id = header();
   struct wireWriter w;
   struct download   *download;
-  char              packet[WIRE_HEADER + 26];
+  char              packet[WIRE_HEADER + 26 + WIRE_TLS_BYTES];
 
   download = &ref->gnet.download[num];
 
@@ -427,6 +432,8 @@ char *sendPush(int num)
   wireWrite32(&w, download->index);
   wireWriteIP(&w, ref->gnet.settings.ip);
   wireWrite16(&w, ref->gnet.port);
+  if (peerTLSMode())
+    wireWriteTLS(&w);
 
   if (!sendMessage(outConnection, &w))
     return "Cannot send push";

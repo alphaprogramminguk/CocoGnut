@@ -8,6 +8,7 @@
 #include "choices.h"
 #include "desktop.h"
 #include "details.h"
+#include "diagnostics.h"
 #include "magnetio.h"
 #include "layout.h"
 
@@ -271,11 +272,14 @@ BOOL click(event_pollblock *event, void *passed)
       ref->menu.current = ref->menu.iconbar;
     }
     else
-    if (winh == ref->win.gnet && viewing == ICON_GNUTELLANET)
+    if (viewing == ICON_GNUTELLANET &&
+        (winh == ref->win.gnet || winh == ref->win.main || winh == ref->win.gnet_title))
     {
+      if (winh == ref->win.gnet)
+        guiListMenu(iconh, ICON_GNUTELLANET);
+      Menu_SetFlags(ref->menu.gnet, 0, FALSE, !guiListIsSelected(ICON_GNUTELLANET));
       Menu_Show(ref->menu.gnet, event->data.mouse.pos.x,
-                     event->data.mouse.pos.y);
-      guiListMenu(iconh, ICON_GNUTELLANET);
+                event->data.mouse.pos.y);
 
       ref->menu.current = ref->menu.gnet;
     }
@@ -529,7 +533,11 @@ BOOL menu_choice(event_pollblock *event, void *passed)
         }
         break;
 
-      case 1:// Debug submenu...
+      case 1:
+        diagnosticsOpen();
+        break;
+
+      case 2:// Debug submenu...
         switch (event->data.selection[1])
         {
           case 0:// Status
@@ -1394,6 +1402,17 @@ BOOL message_MenusDeleted(event_pollblock *event, void *passed)
 
 BOOL message_UserMessage(event_pollblock *event, void *passed)
 {
+  // A URI sender can quit us during a splash poll. Finish setup and honour
+  // accepted links before the main loop saves state and shuts down.
+  if ((event->type == event_USERMESSAGE || event->type == event_USERMESSAGERECORDED) &&
+      event->data.message.header.action == message_QUIT)
+  {
+    debug(DEBUG_GUI, DEBUG_ACTION, "Quit message received\n");
+    ref->quit = 1;
+    return TRUE;
+  }
+  if (!ref->gnet.settings.setup && event->data.message.header.action != MAGNET_URI_PROCESS)
+    return FALSE;
   if (magnetMessage(event))
     return TRUE;
   switch (event->type)
@@ -1403,11 +1422,6 @@ BOOL message_UserMessage(event_pollblock *event, void *passed)
     case event_USERMESSAGE:
       switch (event->data.message.header.action)
       {
-        case message_QUIT:
-          debug(DEBUG_GUI, DEBUG_ACTION, "Quit message received\n");
-          shutdown();
-          break;
-
         case message_MENUSDELETED:
           return message_MenusDeleted(event, passed);
           break;

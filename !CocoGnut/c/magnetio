@@ -15,6 +15,10 @@
 
 static icon_handle barIcon;
 static char clipboard[MAGNET_CANONICAL];
+// Splash polls can receive a URI before setupCore allocates the search table.
+// AcornURI owns the original string only until we reply.
+static char pending[SEARCH_ENTRIES][MAGNET_CANONICAL];
+static int pendingCount;
 static unsigned int offer, fetchStarted;
 static task_handle receiver;
 static int sent, dropType;
@@ -30,9 +34,17 @@ static struct ramDrop
 
 void magnetStartup(icon_handle icon, int argc, char **argv)
 {
+  int i;
   barIcon = icon;
   if (argc > 1 && (argc != 2 || !openMagnet(argv[1])))
     errorReport(0, "Expected one SHA-1 or bitprint magnet link and a free search slot.");
+  for (i = 0; i < pendingCount; i++)
+    if (!openMagnet(pending[i]))
+    {
+      errorReport(0, "Could not open all startup magnets. Check the number of open searches.");
+      break;
+    }
+  pendingCount = 0;
 }
 
 static void copyLink(const char *link)
@@ -207,11 +219,43 @@ static int fileDrop(message_block *msg)
   return reply(msg, message_DATALOADACK, msg->header.size, FALSE);
 }
 
+static void magnetShutdown(void)
+{
+  if (pendingCount)
+    errorReport(0, "CocoGnut stopped before opening your magnet links. Reopen them after setup.");
+}
+
+static int acceptURI(message_block *msg, const char *text, int length)
+{
+  static int registered;
+  char canonical[MAGNET_CANONICAL];
+  struct magnet wanted;
+
+  if (memchr(text, 0, length) != text + length - 1 ||
+      magnetParse(text, &wanted, canonical) != 1)
+    return FALSE;
+  if (!msg->data.words[0])
+  {
+    if (!ref->gnet.settings.setup)
+    {
+      // First-run Choices and fatal setup errors both exit before magnetStartup.
+      if (!registered && atexit(magnetShutdown))
+        return FALSE;
+      registered = TRUE;
+      if (pendingCount == SEARCH_ENTRIES || !reply(msg, 0x4E384, 32, FALSE))
+        return FALSE;
+      strcpy(pending[pendingCount++], canonical);
+      return TRUE;
+    }
+    if (!openMagnet(canonical))
+      return FALSE;
+  }
+  return reply(msg, 0x4E384, 32, FALSE);
+}
+
 static int processURI(message_block *msg)
 {
-  char *name, canonical[MAGNET_CANONICAL];
-  const char *text;
-  struct magnet wanted;
+  char *name;
   unsigned int handle = msg->data.words[2];
   unsigned int base, bytes;
   int length;
@@ -232,12 +276,7 @@ static int processURI(message_block *msg)
       length < 9 || length > MAGNET_MAX + 1 ||
       (unsigned int)length > bytes - (handle - base) - 28)
     return FALSE;
-  text = (const char *)(handle + 28);
-  if (memchr(text, 0, length) != text + length - 1 ||
-      magnetParse(text, &wanted, canonical) != 1 ||
-      (!msg->data.words[0] && !openMagnet(canonical)))
-    return FALSE;
-  return reply(msg, 0x4E384, 32, FALSE);
+  return acceptURI(msg, (const char *)(handle + 28), length);
 }
 
 static int startDrop(message_block *msg, int type)

@@ -2,9 +2,11 @@
 
 #include "cocognut.h"
 #include "gnet_main.h"
+#include "diagnostics.h"
 
 #include "gui_main.h"
 #include "connection_lib.h"
+#include "peer_tls.h"
 #include "gnet_hostcache.h"
 #include "gnet_con_init.h"
 #include "queryqueue.h"
@@ -132,7 +134,13 @@ static void pollLine(int num)
   // The timeout is for all of the headers, not for each line, or a slow peer
   // could keep its place for hours
 
-  length = strlen(buf);
+  // An embedded NUL must not hide an upgrade header or end the reply early.
+  if (length <= 0 || (int)strlen(buf) != length - 1)
+  {
+    closeConnection(num, "Invalid header");
+    return;
+  }
+  length--;
 
   if (length > 0 && buf[length - 1] == 13)
     buf[length - 1] = 0;
@@ -140,15 +148,70 @@ static void pollLine(int num)
   decodeLine(num, buf);
 }
 
+static int roomForPeer(struct gnet *slot)
+{
+  return allowIncoming() &&
+         peerRoom(ref->gnet.array, ref->gnet.gnetarraysize,
+                  ref->gnet.settings.ultrapeers_aim, ref->gnet.settings.ultrapeers_try,
+                  slot->ip, slot->root, slot);
+}
+
+enum { TLS_DRAIN = 1, TLS_HANDSHAKE };
+
+static void pollUpgrade(int num)
+{
+  struct gnet *slot = &ref->gnet.array[num];
+  int state;
+
+  // Stay in BINARY_OK (including its timeout) until the final clear-text
+  // header has gone AND the TLS handshake has finished.
+  if (slot->capabilities.tlsPending == TLS_DRAIN)
+  {
+    if (slot->stream.outLength)
+      return;
+    if (peerUpgrade(slot->socket, slot->type == GNET_INCOMING) < 0)
+    {
+      closeConnection(num, "Cannot start TLS");
+      return;
+    }
+    slot->capabilities.tlsPending = TLS_HANDSHAKE;
+  }
+
+  state = socketCheckState(slot->socket);
+  if (state == 2)
+    return;
+  if (state != 4 || !peerEncrypted(slot->socket))
+    closeConnection(num, "TLS handshake failed");
+  else if (!roomForPeer(slot))
+    closeConnection(num, "No longer needed");
+  else
+  {
+    slot->capabilities.tlsPending = 0;
+    gnetHandshakeSuccessful(num);
+  }
+}
+
 void connectionPoll(int num)
 {
   struct gnet *slot;
+  int ready;
 
   slot = &ref->gnet.array[num];
 
   if (slot->close_now[0] == 0)
   {
-    if (slot->binary == BINARY_YES && slot->type != GNET_GWEBCACHE)
+    if (slot->type == GNET_UNKNOWN)
+    {
+      ready = peerAcceptTLS(slot->socket, &slot->capabilities.tlsDetect);
+      if (ready < 0)
+        closeConnection(num, "Incoming TLS failed");
+      if (ready <= 0)
+        return;
+    }
+
+    if (slot->capabilities.tlsPending)
+      pollUpgrade(num);
+    else if (slot->binary == BINARY_YES && slot->type != GNET_GWEBCACHE)
       pollMessages(num);
     else
       pollLine(num);
@@ -163,7 +226,8 @@ void connectionPoll(int num)
   // Check whether we need to send any more queries
 
   queryQueueCheck(num);
-  sendQueued(num);
+  if (!slot->close_now[0])
+    sendQueued(num);
 
   // Close the connection if we were told to do so
 
@@ -223,6 +287,7 @@ void closeConnection(int num, char reason[])
       break;
   }
 
+  diagnosticsClosed(slot, reason);
   setStatusText(num, reason);
 
   // slot->stream may still be in use by whoever called us, so it is freed
@@ -378,6 +443,14 @@ void decodeLine(int num, char line[])
     return;
   }
 
+  if ((peerTLSMode() == 2 && !peerEncrypted(gnet->socket)) ||
+      (gnet->capabilities.tlsAccept && !gnet->capabilities.tlsOffer) ||
+      (waiting && gnet->capabilities.tlsOffer && !gnet->capabilities.tlsAccept))
+  {
+    closeConnection(num, "Invalid TLS negotiation");
+    return;
+  }
+
   // We only want to connect to Ultrapeers, as they do all of the routing.
   // Incoming connections are checked again after their reply, as it could say
   // something else, and others may have been accepted meanwhile
@@ -389,10 +462,7 @@ void decodeLine(int num, char line[])
     return;
   }
 
-  if (!allowIncoming() ||
-      !peerRoom(ref->gnet.array, ref->gnet.gnetarraysize,
-                ref->gnet.settings.ultrapeers_aim, ref->gnet.settings.ultrapeers_try,
-                gnet->ip, gnet->root, gnet))
+  if (!roomForPeer(gnet))
   {
     // We're full now
 
@@ -401,15 +471,14 @@ void decodeLine(int num, char line[])
     return;
   }
 
-  if (gnet->type == GNET_OUTGOING)
+  if (gnet->type == GNET_OUTGOING || waiting)
   {
-    sendOK(num);
-    return;
-  }
-
-  if (waiting)
-  {
-    gnetHandshakeSuccessful(num);
+    if (!waiting)
+      sendOK(num);
+    if (gnet->capabilities.tlsAccept)
+      gnet->capabilities.tlsPending = TLS_DRAIN;
+    else if (!gnet->close_now[0])
+      gnetHandshakeSuccessful(num);
     return;
   }
 
@@ -518,7 +587,14 @@ int sendMessage(int num, struct wireWriter *w)
 {
   // Finishes and sends a message. Returns FALSE if it was too large
 
-  int length = wireFinish(w);
+  int length;
+
+  // A stale route may refer to a slot now negotiating another connection.
+  if (!stillConnected(num) || ref->gnet.array[num].binary != BINARY_YES ||
+      ref->gnet.array[num].type == GNET_GWEBCACHE)
+    return FALSE;
+
+  length = wireFinish(w);
 
   if (length < 0)
   {

@@ -4,6 +4,7 @@
 #include "choices.h"
 #include "bg_file.h"
 #include "gnet_main.h"
+#include "peer_tls.h"
 
 // Keep all indirect text independent of the search and download arrays.
 enum { SIZE, SHA, TIGER, STATUS, PROGRESS, CHECK, HOSTS, FIRST, PAGE = 8 };
@@ -85,7 +86,9 @@ static void peers(const struct download *d)
   const struct sources *s = &d->sources;
   const struct meter *meter;
   struct wireHost active[MAX_SOURCES], host;
-  int i, j, n = 0, available = 0, push, live, excluded;
+  int i, j, n = 0, available = 0, push, live, excluded, cooling;
+  unsigned int now = Time_Monotonic();
+  const char *state;
   char ip[16], position[32];
   unsigned int offset;
 
@@ -116,7 +119,8 @@ static void peers(const struct download *d)
     for (j = 0; j < s->excluded && host.ip != s->bad[j]; j++)
       ;
     excluded = j < s->excluded;
-    if (!excluded && i < s->ready)
+    cooling = !push && s->score[i].cooling && (int)(now - s->score[i].until) < 0;
+    if (!excluded && !cooling && i < s->ready)
       available++;
     if (i < start || i >= start + PAGE)
       continue;
@@ -124,10 +128,14 @@ static void peers(const struct download *d)
       if (push ? d->push : !d->push && active[j].ip == host.ip)
         break;
     live = j < n;
+    state = excluded ? "excluded" : cooling ? "retry later" :
+            push ? "idle" : i < s->ready ? "ready" : "busy";
     offset = UINT_MAX;
     if (live)
     {
       host = active[j];
+      state = peerEncrypted(d->ranges ? rangesSocket(d->ranges, host.ip) : d->socket)
+              ? "active TLS" : "active";
       if (d->ranges)
         offset = rangesOffset(d->ranges, host.ip);
       else if (d->status == STATUS_CONNECTED)
@@ -138,11 +146,11 @@ static void peers(const struct download *d)
       sprintf(position, ", offset %u", offset);
     getHostname(host.ip, ip);
     sprintf(text[FIRST + i - start], "%s:%d %s%s, %u B/s, %llu B%s", ip, host.port,
-            push ? "push " : "", live ? "active" : excluded ? "excluded" :
-            push ? "idle" : i < s->ready ? "ready" : "busy",
+            push ? "push " : "", state,
             bandwidthRate(meter), meter->bytes, position);
   }
-  sprintf(text[HOSTS], "Hosts: %d active, %d available (direct), %d known", n, available, count);
+  snprintf(text[HOSTS], sizeof(text[0]), "Hosts: %d active, %d available (direct), %d known%s%s",
+           n, available, count, s->lastSwitch ? ". " : "", s->lastSwitch ? s->lastSwitch : "");
 }
 
 static void refresh(void)

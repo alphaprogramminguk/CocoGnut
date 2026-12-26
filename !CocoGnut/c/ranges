@@ -45,6 +45,7 @@ void sourceAdd(struct sources *s, int ip, int port, int busy)
 {
   int i;
   struct meter stats = {0};
+  struct sourceScore score = {0};
 
   if (!wirePublicAddress(ip, port))
     return;
@@ -55,7 +56,10 @@ void sourceAdd(struct sources *s, int ip, int port, int busy)
   if (i < s->ready || (busy && i < s->count) || s->ready == MAX_CANDIDATES)
     return;
   if (i < s->count)
+  {
     stats = s->stats[i];
+    score = s->score[i];
+  }
   else if (i == MAX_CANDIDATES)
   {
     if (busy)
@@ -71,12 +75,88 @@ void sourceAdd(struct sources *s, int ip, int port, int busy)
     {
       s->host[i] = s->host[s->ready];
       s->stats[i] = s->stats[s->ready];
+      s->score[i] = s->score[s->ready];
     }
     i = s->ready++;
   }
   s->host[i].ip = ip;
   s->host[i].port = port;
   s->stats[i] = stats;
+  s->score[i] = score;
+}
+
+static struct sourceScore *scoreFor(struct sources *s, int ip)
+{
+  int i;
+  if (s)
+    for (i = 0; i < s->count; i++)
+      if (s->host[i].ip == ip)
+        return &s->score[i];
+  return NULL;
+}
+
+void sourceFailed(struct sources *s, int ip, unsigned int now)
+{
+  struct sourceScore *score = scoreFor(s, ip);
+  if (!score)
+    return;
+  score->tried = score->cooling = 1;
+  if (score->failures < 5)
+    score->failures++;
+  score->until = now + (1500u << (score->failures - 1));
+}
+
+void sourceWhole(struct sources *s, int ip)
+{
+  struct sourceScore *score = scoreFor(s, ip);
+  if (score)
+    score->whole = score->tried = 1;
+}
+
+static void recordRate(struct sourceScore *score, const struct sourceSample *sample)
+{
+  unsigned int rate = sample->bytes * 100ULL / (sample->elapsed ? sample->elapsed : 1);
+  score->rate = score->rate ? (score->rate * 3ULL + rate) / 4 : rate;
+  score->tried = 1;
+  if (sample->bytes >= 4096 && score->failures)
+    score->failures--;
+}
+
+void sourceObserve(struct sources *s, int ip, struct sourceSample *sample,
+                   unsigned int now, unsigned int bytes, int limited)
+{
+  unsigned int delta = now - sample->last;
+  struct sourceScore *score = scoreFor(s, ip);
+  sample->last = now;
+  if (!score)
+    return;
+  if (limited)
+  {
+    if (bytes)
+      sample->quiet = sample->slow = 0;
+    return; // No observation when the local allowance ran out.
+  }
+  sample->quiet = bytes ? 0 : sample->quiet + delta;
+  sample->elapsed += delta;
+  sample->bytes += bytes;
+  if (sample->elapsed >= 500)
+  {
+    recordRate(score, sample);
+    if (sample->bytes * 100ULL < sample->elapsed * 1024ULL)
+      sample->slow++;
+    else
+      sample->slow = 0;
+    sample->bytes = sample->elapsed = 0;
+  }
+}
+
+int sourceReplace(struct sources *s, int ip, int other, const struct sourceSample *sample)
+{
+  struct sourceScore *old = scoreFor(s, ip), *next = scoreFor(s, other);
+  if (!old || !next || (sample->quiet < 1500 && sample->slow < 3))
+    return 0;
+  return sample->quiet >= 1500 || !next->tried ||
+         next->rate > old->rate * 2ULL * (1 + next->failures);
 }
 
 void sourceReceived(struct sources *s, int ip, int length)
@@ -119,6 +199,55 @@ int sourceSelect(const struct sources *s, const int *used, int count,
   return n;
 }
 
+// Stable ties keep the rotating order. Give new peers a trial before
+// reusing known ones, then prefer reliable, productive peers.
+static int better(struct sources *s, int a, int b)
+{
+  struct sourceScore *x = &s->score[a], *y = &s->score[b];
+  if ((a < s->ready) != (b < s->ready))
+    return a < s->ready;
+  if (x->tried != y->tried)
+    return !x->tried;
+  return x->rate * (1ULL + y->failures) > y->rate * (1ULL + x->failures);
+}
+
+int sourceChoose(struct sources *s, const struct sourceSlots *slots,
+                 unsigned int now, struct wireHost *out, int rangesOnly,
+                 const int *reserved, int count)
+{
+  struct wireHost eligible[MAX_CANDIDATES];
+  int order[MAX_CANDIDATES], i, j, k, n = 0, candidates;
+  int limit = slots->total - slots->count;
+  if (limit > slots->limit)
+    limit = slots->limit;
+  if (count >= limit)
+    return 0;
+  candidates = sourceSelect(s, slots->used, slots->count, slots->count + MAX_CANDIDATES,
+                            slots->single, eligible, MAX_CANDIDATES);
+  for (i = 0; i < candidates; i++)
+  {
+    struct sourceScore *score = scoreFor(s, eligible[i].ip);
+    if (score->cooling && (int)(now - score->until) < 0)
+      continue;
+    score->cooling = 0;
+    if (rangesOnly && score->whole)
+      continue;
+    for (j = 0; j < count && reserved[j] != eligible[i].ip; j++)
+      ;
+    if (j < count)
+      continue;
+    k = score - s->score;
+    for (j = n++; j && better(s, k, order[j-1]); j--)
+      order[j] = order[j-1];
+    order[j] = k;
+  }
+  if (n > limit - count)
+    n = limit - count;
+  for (i = 0; i < n; i++)
+    out[i] = s->host[order[i]];
+  return n;
+}
+
 void sourceAdvance(struct sources *s, const struct wireHost *hosts, int count)
 {
   // Skip the admitted group on retry, rotating one if there are no others.
@@ -139,9 +268,12 @@ struct chunk
 struct worker
 {
   struct wireHost host;
+  struct sourceSample sample;
   struct chunk *chunk;
   int socket;
-  enum { IDLE, CONNECT, REPLY, HEADERS, BODY, FAILED, WHOLE } phase;
+  enum { IDLE, CONNECT, SEND, REPLY, HEADERS, BODY, FAILED, WHOLE } phase;
+  char request[512];
+  int sent, requestLength;
   unsigned int deadline, bytes, progress;
   int range, length, limited;
 };
@@ -150,9 +282,10 @@ struct ranges
 {
   struct shares split;
   struct chunk chunks[MAX_SOURCES];
+  struct chunk *order[MAX_SOURCES]; // Stable worker pointers even when growing
   struct worker workers[MAX_SOURCES];
-  unsigned int size, next;
-  int count, head, busy;
+  unsigned int size, next, switched;
+  int count, busy, started;
 };
 
 static int buffers;
@@ -200,6 +333,22 @@ static void nextChunk(struct ranges *r, struct chunk *c)
   c->end = r->next;
 }
 
+static int grow(struct ranges *r)
+{
+  int i = r->count;
+  if (i >= MAX_SOURCES || buffers >= RANGE_BUFFERS || r->next >= r->size)
+    return 0;
+  r->chunks[i].data = malloc(RANGE_BYTES);
+  if (!r->chunks[i].data)
+    return 0;
+  buffers++;
+  r->order[i] = &r->chunks[i];
+  nextChunk(r, r->order[i]);
+  r->workers[i].socket = -1;
+  r->count++;
+  return 1;
+}
+
 struct ranges *rangesStart(const struct wireHost *hosts, int count,
                            unsigned int start, unsigned int size)
 {
@@ -214,18 +363,8 @@ struct ranges *rangesStart(const struct wireHost *hosts, int count,
     return NULL;
   r->size = size;
   r->next = start;
-  for (i = 0; i < count && i < MAX_SOURCES && buffers < RANGE_BUFFERS &&
-              r->next < size; i++)
-  {
-    r->chunks[i].data = malloc(RANGE_BYTES);
-    if (!r->chunks[i].data)
-      break;
-    buffers++;
-    nextChunk(r, &r->chunks[i]);
-    r->workers[i].socket = -1;
+  for (i = 0; i < count && grow(r); i++)
     r->workers[i].host = hosts[i];
-  }
-  r->count = i;
   if (i >= 2)
     return r;
   rangesFree(r);
@@ -279,6 +418,15 @@ unsigned int rangesOffset(const struct ranges *r, int ip)
     if (r->workers[i].host.ip == ip && r->workers[i].chunk)
       return r->workers[i].chunk->start + r->workers[i].bytes;
   return UINT_MAX;
+}
+
+int rangesSocket(const struct ranges *r, int ip)
+{
+  int i;
+  for (i = 0; r && i < r->count; i++)
+    if (r->workers[i].host.ip == ip && r->workers[i].socket >= 0)
+      return r->workers[i].socket;
+  return -1;
 }
 
 static int number(const char **p, unsigned int expected)
@@ -348,23 +496,41 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     state = socketCheckState(w->socket);
     if (state != 4)
       return state == 1 || state == 2;
-    wireWriterInit(&request, buf, sizeof(buf));
+    wireWriterInit(&request, w->request, sizeof(w->request));
     wirePrintf(&request, "GET /uri-res/N2R?urn:sha1:%s HTTP/1.0\r\n"
                "Host: %d.%d.%d.%d:%d\r\nConnection: close\r\n"
                "User-Agent: CocoGnut %s\r\nRange: bytes=%u-%u\r\n\r\n",
                hash, ip[0], ip[1], ip[2], ip[3], w->host.port,
                version, c->start, c->end - 1);
-    w->phase = REPLY;
+    if (request.bad)
+      return 0;
+    w->sent = 0;
+    w->requestLength = request.length;
+    w->phase = SEND;
     w->deadline = now + TIMEOUT_HEADERS;
-    return !request.bad && socketSendData(w->socket, buf, request.length) == request.length;
+  }
+  if (w->phase == SEND)
+  {
+    length = socketSendData(w->socket, w->request + w->sent, w->requestLength - w->sent);
+    if (length < 0)
+      return 0;
+    w->sent += length;
+    if (w->sent == w->requestLength)
+      w->phase = REPLY;
+    return 1;
   }
   if (w->phase == BODY)
   {
     grant = bandwidthNext(&r->split);
     if (!grant)
+    {
+      w->sample.last = now;
       return 1;
+    }
     length = socketReadData(w->socket, buf, grant);
     w->limited = length == grant && grant < (int)sizeof(buf);
+    if (length >= 0)
+      sourceObserve(sources, w->host.ip, &w->sample, now, length, w->limited);
     if (length <= 0)
       return length == 0 && !socketClosed(w->socket);
     sourceReceived(sources, w->host.ip, length);
@@ -406,16 +572,121 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     return header(w, buf, r->size, hash, sources);
   w->phase = BODY;
   w->limited = 0;
+  memset(&w->sample, 0, sizeof(w->sample));
+  w->sample.last = now;
   w->deadline = now + timeout;
   return w->range && w->length;
+}
+
+static void refill(struct ranges *r, struct sources *s, const struct sourceSlots *slots,
+                   unsigned int now)
+{
+  struct wireHost candidates[MAX_SOURCES];
+  int reserved[MAX_SOURCES], i, j, n = 0, gaps = 0, active = 0;
+  struct worker *w;
+  struct sourceSlots trial = *slots;
+  // Honour a newly lowered limit as requests finish. A WHOLE peer can
+  // only serve as the immediate single-stream fallback, not hold a slot.
+  for (i = 0; i < r->count; i++)
+    if (r->workers[i].chunk)
+      active++;
+  for (i = 0; i < r->count; i++)
+  {
+    w = &r->workers[i];
+    if (w->phase == IDLE)
+    {
+      int same = 0;
+      for (j = 0; j < slots->count; j++)
+        if (slots->used[j] == w->host.ip)
+          same++;
+      if (active >= slots->limit || active + slots->count >= slots->total ||
+          same >= slots->single)
+        w->phase = FAILED;
+      else
+        active++;
+    }
+    if (w->phase != FAILED && w->phase != WHOLE)
+      reserved[n++] = w->host.ip;
+    if (r->order[i]->state == EMPTY && r->order[i]->start != r->order[i]->end)
+      gaps++;
+  }
+  if (!r->started)
+  {
+    r->started = 1;
+    r->switched = now;
+  }
+  if (gaps || r->next < r->size)
+  {
+    int add = sourceChoose(s, slots, now, candidates, 1, reserved, n);
+    for (i = 0, j = 0; i < add; i++)
+    {
+      while (j < r->count && r->workers[j].phase != FAILED && r->workers[j].phase != WHOLE)
+        j++;
+      if (j == r->count && !grow(r))
+        break;
+      w = &r->workers[j++];
+      w->host = candidates[i];
+      w->phase = IDLE;
+      memset(&w->sample, 0, sizeof(w->sample));
+      reserved[n++] = w->host.ip;
+      s->lastSwitch = "Refilled range slot";
+    }
+    if (i)
+    {
+      sourceAdvance(s, candidates, i);
+      r->switched = now;
+      return;
+    }
+  }
+  if (now - r->switched < 1500 || !n || n > slots->limit || n + slots->count > slots->total)
+    return;
+  // Price a one-for-one swap, not another reservation. Never start the
+  // replacement until the original socket has gone.
+  trial.limit = n + 1;
+  trial.total = slots->count + trial.limit;
+  if (!sourceChoose(s, &trial, now, candidates, 1, reserved, n))
+    return;
+  for (i = 0; i < r->count; i++)
+  {
+    struct sourceScore *old, *next;
+    w = &r->workers[i];
+    if (w->phase != BODY && (w->phase != IDLE || !gaps))
+      continue;
+    old = scoreFor(s, w->host.ip);
+    next = scoreFor(s, candidates[0].ip);
+    if (sourceReplace(s, w->host.ip, candidates[0].ip, &w->sample))
+    {
+      if (w->chunk)
+      {
+        closeSocket(w->socket);
+        w->socket = -1;
+        w->chunk->state = EMPTY;
+        w->chunk = NULL;
+      }
+      sourceFailed(s, w->host.ip, now);
+      s->lastSwitch = "Slow range peer";
+    }
+    else if (w->phase == IDLE && !w->limited && old &&
+             (!next->tried || next->rate > old->rate * 2ULL * (1 + next->failures)))
+      s->lastSwitch = "Range trial";
+    else
+      continue;
+    w->host = candidates[0];
+    w->phase = IDLE;
+    memset(&w->sample, 0, sizeof(w->sample));
+    sourceAdvance(s, candidates, 1);
+    r->switched = now;
+    return;
+  }
 }
 
 enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
                             const char *version, const char *hash, int file,
                             unsigned int *received, struct wireHost *fallback,
-                            struct pieces *pieces, struct sources *sources)
+                            struct pieces *pieces, struct sources *sources,
+                            const struct sourceSlots *slots)
 {
-  int i, j, ok, healthy = 0, active = 0;
+  int i, j, ok, healthy = 0, active = 0, ready = 0;
   struct worker *w, *whole = NULL;
   struct chunk *c;
   int readers = rangesReaders(r);
@@ -434,29 +705,34 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
         closeSocket(w->socket);
         w->socket = -1;
         if (!ok)
+        {
           w->chunk->state = EMPTY;
+          if (w->phase == WHOLE)
+            sourceWhole(sources, w->host.ip);
+          else
+            sourceFailed(sources, w->host.ip, now);
+        }
+        else
+        {
+          struct sourceScore *score = scoreFor(sources, w->host.ip);
+          if (score && w->sample.bytes >= 4096)
+            recordRate(score, &w->sample);
+          if (score)
+            score->tried = 1;
+        }
         w->chunk = NULL;
         if (w->phase != WHOLE)
           w->phase = ok ? IDLE : FAILED;
       }
-      else
-        active++;
-    }
-    if (w->phase == WHOLE)
-      whole = w;
-    else if (w->phase != FAILED)
-    {
-      *fallback = w->host;
-      healthy++;
     }
   }
   // A header above may have invalidated the hint. The owner frees the
   // verifier after this poll; do not commit against it in the meantime.
   if (sources && sources->ignoreHints)
     pieces = NULL;
-  while (r->chunks[r->head].state == READY)
+  while (r->order[0]->state == READY)
   {
-    c = &r->chunks[r->head];
+    c = r->order[0];
     if (c->start != *received)
       return RANGE_WRITE_ERROR;
     switch (piecesWrite(pieces, file, received, c->data, c->end - c->start, c->ip))
@@ -470,11 +746,37 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
     if (*received == r->size)
       return RANGE_DONE;
     nextChunk(r, c);
-    r->head = (r->head + 1) % r->count;
+    memmove(r->order, r->order + 1, (r->count - 1) * sizeof(*r->order));
+    r->order[r->count - 1] = c;
     if (pieces)
       break; // At most 64 KiB of Tiger hashing per poll
   }
-  if (healthy < 2)
+  if (slots)
+  {
+    refill(r, sources, slots, now);
+    if (rangesActive(r))
+      for (i = 0; i < r->count; i++)
+        if (r->workers[i].phase == WHOLE)
+          r->workers[i].phase = FAILED;
+  }
+  for (i = 0; i < r->count; i++)
+  {
+    w = &r->workers[i];
+    if (r->order[i]->state == READY)
+      ready++;
+    if (w->chunk)
+      active++;
+    if (w->phase == WHOLE)
+      whole = w;
+    else if (w->phase != FAILED)
+    {
+      *fallback = w->host;
+      healthy++;
+    }
+  }
+  if (r->order[0]->state == READY)
+    return RANGE_MORE;
+  if (healthy < 2 && !(slots && healthy && ready))
   {
     if (active)
       return RANGE_MORE;
@@ -495,13 +797,14 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
     {
       if (j == r->count)
         return RANGE_MORE;
-      c = &r->chunks[(r->head + j++) % r->count];
+      c = r->order[j++];
     }
     while (c->state != EMPTY || c->start == c->end);
     w->socket = socketConnectToAddr(w->host.ip, w->host.port);
     if (w->socket < 0)
     {
       w->phase = FAILED;
+      sourceFailed(sources, w->host.ip, now);
       j--;
       continue;
     }

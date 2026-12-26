@@ -1,2 +1,3 @@
+extern int udpCacheBusy(void);
 extern void loadUDPHostCaches(void);
 extern void findHosts(int time);

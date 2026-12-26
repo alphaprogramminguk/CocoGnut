@@ -1,0 +1,8 @@
+extern int discoveryEnabled(void);
+extern void discoverySecondPoll(void);
+extern void discoveryForget(int num);
+extern int discoveryReturned(const struct gnet_id *id, struct wireHits *hits);
+extern void discoveryPassive(const struct wireHits *hits, const struct wireHit *hit);
+extern void discoveryTLS(const struct wireHits *hits);
+extern int duplicatePush(const struct result *rows, int count,
+                         const struct wireHits *hits, const struct wireHit *hit);

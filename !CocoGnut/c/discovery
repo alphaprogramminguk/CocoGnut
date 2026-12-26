@@ -1,0 +1,248 @@
+// Background SHA-1 queries never occupy a search or enter a reconnect queue.
+#ifndef DISCOVERY_TEST
+#include "cocognut.h"
+#include "discovery.h"
+#include "gnet_main.h"
+#include "gnet_route.h"
+#include "magnet.h"
+#include "options.h"
+#include "peer_tls.h"
+#include "stats.h"
+#endif
+
+// Centiseconds. Keep the rate limit by hash even across removal and re-add.
+#define QUERY_GAP 3000u
+#define REPLY_WINDOW 12000u
+#define FIRST_RETRY 90000u
+#define LAST_RETRY 360000u
+#define HISTORY (LAST_RETRY / QUERY_GAP)
+
+static struct enquiry
+{
+  struct gnet_id id;
+  char sha1[WIRE_SHA1];
+  unsigned int size, sent, delay;
+  int slot;
+} recent[HISTORY];
+static int latest, cursor;
+
+void discoveryForget(int num)
+{
+  int i;
+  for (i = 0; i < (int)HISTORY; i++)
+    if (recent[i].slot == num)
+      recent[i].slot = -1;
+}
+
+int discoveryEnabled(void)
+{
+  int i;
+  if (options.discovery)
+    return 1;
+  for (i = 0; i < (int)HISTORY; i++)
+    recent[i].slot = -1;
+  return 0;
+}
+
+static int unfinished(const struct download *d)
+{
+  return d->sha1[0] && !d->paused && d->received < d->size &&
+         (d->status == STATUS_RESERVED || d->status == STATUS_RESOLVING ||
+          d->status == STATUS_CONNECTING || d->status == STATUS_CONNECTED ||
+          d->status == STATUS_PUSHSENT);
+}
+
+// A local slot limit alone is not a reason to disclose the hash.
+static int needsSources(const struct sources *s, unsigned int now)
+{
+  int i, j, usable = 0;
+  if (s->ready == MAX_CANDIDATES)
+    return 0;
+  for (i = 0; i < s->ready; i++)
+  {
+    if (s->score[i].cooling && (int)(now - s->score[i].until) < 0)
+      continue;
+    for (j = 0; j < s->excluded && s->host[i].ip != s->bad[j]; j++)
+      ;
+    if (j == s->excluded)
+      usable++;
+  }
+  return usable < ref->gnet.settings.dl_sources;
+}
+
+static int direct(const struct wireHits *hits)
+{
+  return hits->push != 1 && wirePublicAddress(hits->ip, hits->port) &&
+         hits->ip != ref->gnet.settings.ip &&
+         memcmp(&hits->servent, &ref->gnet.serventid, sizeof(hits->servent));
+}
+
+void discoveryTLS(const struct wireHits *hits)
+{
+  if (hits->tls && direct(hits))
+    peerTLSHint(hits->ip, hits->port);
+}
+
+static void offer(struct download *d, const struct wireHits *hits,
+                  const struct wireHit *hit)
+{
+  int i;
+  struct sources *s = &d->sources;
+  // An unsolicited hint must neither install nor dislodge a verifier.
+  if (!unfinished(d) || d->size != hit->size || strcmp(d->sha1, hit->sha1) ||
+      (s->root.present && hit->root.present &&
+       memcmp(s->root.bytes, hit->root.bytes, sizeof(s->root.bytes))))
+    return;
+  for (i = 0; i < s->excluded; i++)
+    if (s->bad[i] == hits->ip)
+      return;
+  for (i = 0; i < s->count; i++)
+    if (s->host[i].ip == hits->ip)
+    {
+      if (s->host[i].port == hits->port)
+        discoveryTLS(hits);
+      return;
+    }
+  discoveryTLS(hits);
+  sourceAdd(s, hits->ip, hits->port, hits->busy == 1);
+}
+
+void discoveryPassive(const struct wireHits *hits, const struct wireHit *hit)
+{
+  int i;
+  if (hit->sha1[0] && direct(hits))
+    for (i = 0; i < MAX_DOWNLOADS; i++)
+      offer(&ref->gnet.download[i], hits, hit);
+}
+
+// GUI de-duplication alone does not check the servent ID or file hash.
+int duplicatePush(const struct result *rows, int count,
+                  const struct wireHits *hits, const struct wireHit *hit)
+{
+  int i, push = hits->push == 1 || !wirePublicAddress(hits->ip, hits->port);
+  if (!push && !hits->tls)
+    return 0;
+  for (i = 0; i < count; i++)
+  {
+    const struct result *r = rows + i;
+    if (r->flagPush == push && r->size == hit->size && r->index == (int)hit->index &&
+        r->ip == hits->ip && r->port == hits->port &&
+        !memcmp(&r->serventid, &hits->servent, sizeof(hits->servent)) &&
+        !strcmp(r->filename, hit->name) && !strcmp(r->sha1, hit->sha1) &&
+        (!r->root.present || !hit->root.present ||
+         !memcmp(r->root.bytes, hit->root.bytes, sizeof(r->root.bytes))))
+    {
+      // A repeat can teach us TLS without adding a row or a push route.
+      if (!push)
+        discoveryTLS(hits);
+      return push;
+    }
+  }
+  return 0;
+}
+
+int discoveryReturned(const struct gnet_id *id, struct wireHits *hits)
+{
+  int i, j;
+  unsigned int now = Time_Monotonic();
+  struct wireHit hit;
+  if (!discoveryEnabled())
+    return 0;
+  for (i = 0; i < (int)HISTORY; i++)
+  {
+    struct enquiry *q = &recent[i];
+    struct download *d;
+    if (!q->delay || q->slot < 0 || now - q->sent >= REPLY_WINDOW ||
+        memcmp(id, &q->id, sizeof(*id)))
+      continue;
+    d = &ref->gnet.download[q->slot];
+    if (direct(hits) && q->size == d->size && !strcmp(q->sha1, d->sha1))
+      for (j = 0; j < hits->count && !hits->results.bad; j++)
+        if (wireReadHit(&hits->results, &hit))
+          offer(d, hits, &hit);
+    return 1;
+  }
+  return 0;
+}
+
+static int broadcast(const struct magnet *wanted, const struct gnet_id *id)
+{
+  int i, sent = 0;
+  struct wireWriter w;
+  char packet[128];
+  wireWriterInit(&w, packet, sizeof(packet));
+  wireWriteHeader(&w, id, DESCRIPTOR_QUERY, TTL_DEFAULT, 0);
+  wireWrite16(&w, 0xC0); // Modern query, direct replies only
+  magnetQuery(&w, wanted);
+  for (i = 0; i < ref->gnet.gnetarraysize; i++)
+  {
+    const struct gnet *p = &ref->gnet.array[i];
+    if (p->status == STATUS_CONNECTED && p->binary == BINARY_YES &&
+        p->peerType == ULTRAPEER && !p->close_now[0] && !p->stream.outLength &&
+        (p->type == GNET_INCOMING || p->type == GNET_OUTGOING) &&
+        sendMessage(i, &w))
+    {
+      statsIncrement(OUT, DESCRIPTOR_QUERY);
+      sent++;
+    }
+  }
+  return sent;
+}
+
+void discoverySecondPoll(void)
+{
+  unsigned int now = Time_Monotonic(), delay;
+  int n, i;
+  struct magnet wanted;
+  struct gnet_id id;
+  struct enquiry *q;
+
+  if (!discoveryEnabled())
+    return;
+  for (i = 0; i < (int)HISTORY; i++)
+    if (now - recent[i].sent >= REPLY_WINDOW)
+      recent[i].slot = -1;
+  if (recent[latest].delay && now - recent[latest].sent < QUERY_GAP)
+    return;
+
+  for (n = 0; n < MAX_DOWNLOADS; n++)
+  {
+    int num = (cursor + n) % MAX_DOWNLOADS;
+    struct download *d = &ref->gnet.download[num];
+    if (!unfinished(d) || !needsSources(&d->sources, now) ||
+        d->sha1[WIRE_SHA1 - 1] ||
+        !wireCopySha1(wanted.sha1, d->sha1, WIRE_SHA1 - 1))
+      continue;
+
+    delay = FIRST_RETRY;
+    for (i = 0; i < (int)HISTORY; i++)
+    {
+      q = &recent[(latest + HISTORY - i) % HISTORY];
+      if (q->delay && !strcmp(q->sha1, wanted.sha1))
+      {
+        if (now - q->sent < q->delay)
+          delay = 0;
+        else if (q->delay < LAST_RETRY)
+          delay = 2 * q->delay;
+        else
+          delay = LAST_RETRY;
+        break;
+      }
+    }
+    if (!delay)
+      continue;
+    id = header();
+    if (!broadcast(&wanted, &id))
+      return;
+    latest = (latest + 1) % HISTORY;
+    q = &recent[latest];
+    q->id = id;
+    strcpy(q->sha1, wanted.sha1);
+    q->size = d->size;
+    q->sent = now;
+    q->delay = delay;
+    q->slot = num;
+    cursor = (num + 1) % MAX_DOWNLOADS;
+    return;
+  }
+}

@@ -5,6 +5,7 @@
 
 #include "cocognut.h"
 #include "uhc.h"
+#include "peer_tls.h"
 
 #include "connection_lib.h"
 #include "gnet_main.h"
@@ -31,6 +32,11 @@ static int             count = 0;
 static struct udpCache *current = NULL;
 static int             resolved, socket;
 static struct gnet_id  messageid;
+
+int udpCacheBusy(void)
+{
+  return current != NULL;
+}
 
 void loadUDPHostCaches(void)
 {
@@ -117,6 +123,7 @@ static void pollAsk(int time)
   int             ip, port, length, hosts, i, added = 0;
   static char     packet[4096];
   struct wireHost host[128];
+  unsigned char   tls[128];
 
   if (time - current->asked > UDP_TIMEOUT)
   {
@@ -144,13 +151,17 @@ static void pollAsk(int time)
   while ((length = netReceiveFrom(socket, packet, sizeof(packet), &ip,
                                   &port)) > 0)
   {
-    hosts = wireReadHosts(packet, length, &messageid, host, 128);
+    hosts = wireReadHostsTLS(packet, length, &messageid, host, 128, tls);
 
     if (hosts < 0)
       continue;
 
     for (i = 0; i < hosts; i++)
+    {
+      if (tls[i])
+        peerTLSHint(host[i].ip, host[i].port);
       added += addTry(host[i].ip, host[i].port, ULTRAPEER, 0);
+    }
 
     debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION, "UDP host cache: Got %d " \
           "hosts, %d of them new\n", hosts, added);

@@ -2,6 +2,7 @@
 #include "choices.h"
 #include "options.h"
 #include "bandwidth.h"
+#include "discovery.h"
 #include "setup.h"
 
 window_handle dialogCreate(char *title, int width, int height)
@@ -100,17 +101,20 @@ static void (*changed)(void);
 
 static int createChoices(void)
 {
-  int i, y;
-  window = dialogCreate("CocoGnut choices", 1064, 564);
+  int i, y, ticks = 0, numbersUsed = 0;
+  window = dialogCreate("CocoGnut choices", 1064, 616);
   if (window == -1)
     return FALSE;
   for (i = 0; i < OPTION_COUNT; i++)
   {
-    y = 16 + (i % 8) * 52;
     if (fields[i].max == 1)
+    {
+      y = 16 + ticks++ * 52;
       controls[i] = dialogIcon(window, 550, y, 498, fields[i].label, 0, DLG_TICK);
+    }
     else
     {
+      y = 16 + numbersUsed++ * 52;
       if (dialogIcon(window, 16, y, 348, fields[i].label, 0, DLG_LABEL) == -1)
         return FALSE;
       controls[i] = dialogIcon(window, 368, y, 148, numbers[i], sizeof(numbers[i]), DLG_NUMBER);
@@ -118,11 +122,11 @@ static int createChoices(void)
     if (controls[i] == -1)
       return FALSE;
   }
-  if (dialogIcon(window, 16, 436, 1032, "Set either speed to 0 for no limit.", 0, DLG_LABEL) == -1)
+  if (dialogIcon(window, 16, 488, 1032, "TLS: 0 off, 1 prefer, 2 require. Speed: 0 unlimited.", 0, DLG_LABEL) == -1)
     return FALSE;
-  advanced = dialogIcon(window, 16, 500, 320, "Advanced (text)...", 0, DLG_BUTTON);
-  cancel = dialogIcon(window, 700, 500, 160, "Cancel", 0, DLG_BUTTON);
-  save = dialogIcon(window, 888, 500, 160, "Save", 0, DLG_BUTTON);
+  advanced = dialogIcon(window, 16, 552, 320, "Advanced (text)...", 0, DLG_BUTTON);
+  cancel = dialogIcon(window, 700, 552, 160, "Cancel", 0, DLG_BUTTON);
+  save = dialogIcon(window, 888, 552, 160, "Save", 0, DLG_BUTTON);
   return advanced != -1 && cancel != -1 && save != -1;
 }
 
@@ -178,6 +182,7 @@ static void saveChoices(void)
     return;
   }
   choicesApply();
+  discoveryEnabled(); // Retire outstanding queries immediately when switched off.
   Wimp_CloseWindow(window);
   if (changed)
     changed();

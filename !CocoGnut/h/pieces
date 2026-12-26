@@ -13,6 +13,7 @@ enum pieceResult piecesFetch(struct pieces *p, unsigned int now, const char *ver
 enum pieceResult piecesResume(struct pieces *p, int file, unsigned int received);
 enum pieceResult piecesWrite(struct pieces *p, int file, unsigned int *received,
                              const void *data, unsigned int length, int ip);
+unsigned int piecesVerified(const struct pieces *p);
 int piecesCulprit(const struct pieces *p);
 int piecesHeader(const char *name, const char *value, const char *hash,
                  struct sources *sources);

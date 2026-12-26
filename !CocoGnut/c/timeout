@@ -294,8 +294,10 @@ int timeoutCheck(int type, int num)
       switch (upload->status)
       {
         case STATUS_CONNECTING:
-          // Let this connection run its course (will timeout
-          // automatically)
+          // TCP may already be connected while TLS is still waiting.
+          if ((int)((unsigned int)time - upload->timeout) >= 0)
+            transferCloseConnection(num, "Connection timeout", TRUE,
+                                    ICON_UPLOADS);
           break;
 
         case STATUS_CONNECTED:
@@ -314,7 +316,7 @@ int timeoutCheck(int type, int num)
           break;
 
         case STATUS_DYING:
-          if (time >= upload->timeout)
+          if ((int)((unsigned int)time - upload->timeout) >= 0)
             clearUpload(num);
           break;
 

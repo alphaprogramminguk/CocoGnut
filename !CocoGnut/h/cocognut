@@ -266,6 +266,7 @@ extern struct reference *ref;
 
 struct gnet_capabilities
   {
+    int tlsOffer, tlsAccept, tlsPending, tlsDetect;
     // Stuff that's mentioned in HTTP Headers
 
     int qrp;            // Query Routing
@@ -664,6 +665,10 @@ struct download
     int preparing, treeAttempts, badPieces;
     unsigned int originalExtent;
     struct sources sources;
+    struct sourceSample sample;
+    unsigned int scheduled, repair;
+    char *request;
+    int sent, requestLength;
     struct ranges *ranges;
     struct wireHost peer;     // Actual connection, not necessarily the original hit
 
@@ -738,6 +743,7 @@ struct upload
     char   *buf;
     int    bufSize;
     int    bufPos;
+    char   control;           // GIV or HTTP response, not file data
 
     // Icon information
 

@@ -11,7 +11,7 @@
 struct pieces
 {
   struct wireHost host;
-  int socket, dime;
+  int socket, dime, sent;
   enum { CONNECT, REPLY, HEADERS, BODY } phase;
   unsigned int deadline, length, used;
   unsigned char *body;
@@ -141,9 +141,15 @@ enum pieceResult piecesFetch(struct pieces *p, unsigned int now, const char *ver
                "Accept: application/dime\r\nAccept-Encoding: identity\r\n"
                "User-Agent: CocoGnut %s\r\n\r\n",
                hash, ip[0], ip[1], ip[2], ip[3], p->host.port, version);
-    p->phase = REPLY;
-    return !w.bad && socketSendData(p->socket, buf, w.length) == w.length ?
-           PIECE_MORE : PIECE_UNAVAILABLE;
+    if (w.bad || p->sent >= w.length)
+      return PIECE_UNAVAILABLE;
+    n = socketSendData(p->socket, buf + p->sent, w.length - p->sent);
+    if (n < 0)
+      return PIECE_UNAVAILABLE;
+    p->sent += n;
+    if (p->sent == w.length)
+      p->phase = REPLY;
+    return PIECE_MORE;
   }
   if (p->phase == BODY)
   {
@@ -220,6 +226,11 @@ static int verify(struct pieces *p, const unsigned char *data, unsigned int leng
     }
   }
   return 1;
+}
+
+unsigned int piecesVerified(const struct pieces *p)
+{
+  return p->verified;
 }
 
 int piecesCulprit(const struct pieces *p)

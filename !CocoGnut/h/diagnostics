@@ -1,0 +1,4 @@
+extern void diagnosticsOpen(void);
+extern void diagnosticsTick(void);
+extern BOOL diagnosticsEvent(event_pollblock *event);
+extern void diagnosticsClosed(const struct gnet *slot, const char *reason);

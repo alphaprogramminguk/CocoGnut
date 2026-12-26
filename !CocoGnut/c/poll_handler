@@ -221,6 +221,12 @@ void serviceTransfers(int type)
 
       case STATUS_CONNECTED:// Connection established; let's go!
         transferConnectionPoll(i, type);
+        if (type == ICON_DOWNLOADS)
+        {
+          downloadSchedule(i);
+          if (ref->gnet.download[i].ranges)
+            continue;
+        }
         break;
     }
 

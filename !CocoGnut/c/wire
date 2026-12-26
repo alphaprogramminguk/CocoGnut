@@ -503,12 +503,15 @@ int wireReadQuery(struct wireReader *r, struct wireQuery *query)
                         query->sha1, NULL);
 }
 
+static int tlsHint(struct wireReader r, unsigned char *bitmap, int limit);
+
 int wireReadPush(struct wireReader *r, struct wirePush *push)
 {
   wireReadBytes(r, &push->servent, 16);
   push->index = wireRead32(r);
   push->ip    = wireReadIP(r);
   push->port  = wireRead16(r);
+  push->tls   = !r->bad && tlsHint(*r, NULL, 0) == 0;
 
   return !r->bad;
 }
@@ -544,6 +547,43 @@ int wireReadHit(struct wireReader *results, struct wireHit *hit)
 static int hitFlag(int byte0, int byte1, int bit)
 {
   return byte0 & bit ? (byte1 & bit) != 0 : -1;
+}
+
+// Only trust an unambiguous hint in a complete block. A packed list's
+// bitmap may omit trailing zero bytes, but cannot describe a second IPP.
+static int tlsHint(struct wireReader r, unsigned char *bitmap, int limit)
+{
+  const unsigned char *data;
+  char id[16];
+  int flags, length, found = -1, lists = 0;
+
+  if (wireRead8(&r) != GGEP_MAGIC)
+    return -1;
+
+  do
+  {
+    if (!ggepNext(&r, id, &flags, &data, &length) ||
+        (flags & 0x10) || strlen(id) != (unsigned)(flags & 15))
+      return -1;
+
+    if (bitmap && !strcmp(id, "IPP") && ++lists > 1)
+      return -1;
+    if (!strcmp(id, bitmap ? "IPP_TLS" : "TLS"))
+    {
+      if (found >= 0)
+        return -1;
+      if (!bitmap)
+      {
+        if (length || (flags & (GGEP_COBS | GGEP_DEFLATE)))
+          return -1;
+        found = 0;
+      }
+      else if ((found = ggepDecode(flags, data, length, bitmap, limit)) <= 0)
+        return -1;
+    }
+  } while (!(flags & GGEP_LAST));
+
+  return found;
 }
 
 int wireReadHits(struct wireReader *r, struct wireHits *hits)
@@ -595,6 +635,8 @@ int wireReadHits(struct wireReader *r, struct wireHits *hits)
       byte1      = wireRead8(&trailer);
       hits->push = hitFlag(byte1, byte0, 1);
       hits->busy = hitFlag(byte0, byte1, 4);
+      if ((byte0 & byte1 & 0x20) && take(&trailer, size - 2))
+        hits->tls = tlsHint(trailer, NULL, 0) == 0;
     }
   }
 
@@ -604,11 +646,18 @@ int wireReadHits(struct wireReader *r, struct wireHits *hits)
 int wireReadHosts(const void *message, int length, const struct gnet_id *id,
                   struct wireHost hosts[], int max)
 {
+  return wireReadHostsTLS(message, length, id, hosts, max, NULL);
+}
+
+int wireReadHostsTLS(const void *message, int length, const struct gnet_id *id,
+                     struct wireHost hosts[], int max, unsigned char tls[])
+{
   struct wireReader r, list;
   struct wireHeader header;
   struct wirePong   pong;
   unsigned char     packed[1536];
-  int               size, count = 0;
+  unsigned char     bitmap[sizeof(packed) / 6 / 8];
+  int               size, count = 0, bytes = 0, index;
 
   wireReaderInit(&r, message, length);
 
@@ -622,15 +671,23 @@ int wireReadHosts(const void *message, int length, const struct gnet_id *id,
 
   if (size > 0)
   {
+    if (tls && size % 6 == 0)
+      bytes = tlsHint(r, bitmap, (size / 6 + 7) / 8);
     wireReaderInit(&list, packed, size);
 
     while (count < max && list.length - list.pos >= 6)
     {
+      index = list.pos / 6;
       hosts[count].ip   = wireReadIP(&list);
       hosts[count].port = wireRead16(&list);
 
       if (wirePublicAddress(hosts[count].ip, hosts[count].port))
+      {
+        if (tls)
+          tls[count] = index / 8 < bytes &&
+                       (bitmap[index / 8] & (0x80 >> (index % 8)));
         count++;
+      }
     }
   }
 
@@ -688,6 +745,11 @@ void wireWriteIP(struct wireWriter *w, int ip)
 void wireWriteString(struct wireWriter *w, const char *string)
 {
   wireWriteBytes(w, string, strlen(string) + 1);
+}
+
+void wireWriteTLS(struct wireWriter *w)
+{
+  wireWriteBytes(w, "\xC3\x83TLS\x40", WIRE_TLS_BYTES);
 }
 
 void wirePrintf(struct wireWriter *w, const char *format, ...)

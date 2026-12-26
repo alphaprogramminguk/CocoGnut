@@ -8,6 +8,32 @@ flags=(-O2 -munixlib -mpoke-function-name -std=gnu89)
 app='/src/!CocoGnut'
 cd /work
 
+sdk=$OPENSSL_SOURCE-static
+if [ ! -d "$sdk" ]; then
+  (
+    tmp=$(mktemp -d /work/openssl-build.XXXXXXXX)
+    trap 'rm -rf "$tmp"' EXIT
+    cp -R "$OPENSSL_SOURCE" "$tmp/source"
+    cd "$tmp"
+    patch -d source -p1 < /src/cross/openssl/unixlib.patch
+    cp /src/cross/openssl/riscos.conf source/Configurations/99-riscos.conf
+    export PATH="$GCCSDK_INSTALL_CROSSBIN:$PATH" SOURCE_DATE_EPOCH=1796135100
+    # no-shared alone leaves PIC enabled, which faults in static AIFs.
+    perl source/Configure riscos --cross-compile-prefix=arm-unknown-riscos- \
+      --prefix=/openssl --libdir=lib --openssldir=/etc/ssl \
+      --with-rand-seed=devrandom no-shared no-pic no-asm no-dso no-module \
+      no-async no-tests no-apps no-docs no-quic -O2 -std=gnu99
+    if grep -q '^LIB_CFLAGS=.*-fPIC' Makefile; then
+      echo 'Unexpected PIC in static OpenSSL build' >&2
+      exit 1
+    fi
+    make -j2 build_libs
+    make DESTDIR="$tmp/install" install_dev
+    mv install/openssl "/work/$sdk"
+  ) >openssl.log
+fi
+flags+=("-I/work/$sdk/include")
+
 [ -f 'DeskLib/!DeskLib/libDesk.a' ] ||
   make -C 'DeskLib/!DLSources' -f Makefile.unix SCL=false >desklib.log 2>&1
 
@@ -52,6 +78,7 @@ done
 $gcc "${flags[@]}" -Wall -c /src/cross/EasyNet/EasyNet.c -o obj/EasyNet.o
 [ $failed = 0 ] || exit 1
 
-$gcc -static -munixlib -o CocoGnut.elf obj/*.o 'DeskLib/!DeskLib/libDesk.a' libsqlite.a libz.a
+$gcc -static -munixlib -o CocoGnut.elf obj/*.o 'DeskLib/!DeskLib/libDesk.a' libsqlite.a libz.a \
+  "$sdk/lib/libssl.a" "$sdk/lib/libcrypto.a"
 "$GCCSDK_INSTALL_CROSSBIN/elf2aif" CocoGnut.elf '!RunImage,ff8'
 ls -l '!RunImage,ff8'

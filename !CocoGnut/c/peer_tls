@@ -1,0 +1,93 @@
+// Peer encryption does not authenticate the peer. Never use this for web caches.
+#include <signal.h>
+#include "EasyNet:EasyNet.h"
+#include "peer_tls.h"
+
+static int policy;
+
+// Keep the policy fixed until restart so a live socket cannot change policy
+// between a handshake and its first request.
+void peerTLSInit(int mode)
+{
+  policy = mode;
+#ifdef SIGPIPE
+  signal(SIGPIPE, SIG_IGN);
+#endif
+}
+
+int peerTLSMode(void)
+{
+  return policy;
+}
+
+#define HINTS 1024
+static struct { int ip, port; } hints[HINTS];
+static int count, next;
+
+static int advertised(int ip, int port)
+{
+  int i;
+  for (i = 0; i < count; i++)
+    if (hints[i].ip == ip && hints[i].port == port)
+      return 1;
+  return 0;
+}
+
+void peerTLSHint(int ip, int port)
+{
+  if (!policy || !ip || port < 1 || port > 65535 || advertised(ip, port))
+    return;
+  hints[next].ip = ip;
+  hints[next].port = port;
+  next = (next + 1) % HINTS;
+  if (count < HINTS)
+    count++;
+}
+
+int peerConnect(int ip, int port)
+{
+  int socket = netConnectToAddr(ip, port);
+  if (socket >= 0 && (policy == 2 || (policy && advertised(ip, port))) &&
+      netStartTLS(socket, 0) < 0)
+  {
+    netCloseSocket(socket);
+    return ENET_NOCONNECTION;
+  }
+  return socket;
+}
+
+int peerEncrypted(int socket)
+{
+  return socket >= 0 && netEncrypted(socket);
+}
+
+int peerUpgrade(int socket, int server)
+{
+  return policy ? netStartTLS(socket, server) : -1;
+}
+
+int peerAcceptTLS(int socket, int *stage)
+{
+  int state;
+  if (!*stage)
+  {
+    state = netDetectTLS(socket);
+    if (state == 2)
+      return 0;
+    if (state < 0 || (!state && policy == 2))
+      return -1;
+    if (state && peerUpgrade(socket, 1) < 0)
+      return -1;
+    *stage = state ? 1 : 2;
+  }
+  if (*stage == 1)
+  {
+    state = netCheckConnectionState(socket);
+    if (state == ENET_CONNECTING)
+      return 0;
+    if (state != ENET_CONNECTED || !netEncrypted(socket))
+      return -1;
+    *stage = 2;
+  }
+  return 1;
+}

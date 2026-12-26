@@ -39,6 +39,7 @@ struct wireWriter
 #define WIRE_HEADER      23
 #define WIRE_MAX_PAYLOAD 65536 /* What other servents allow */
 #define WIRE_SHA1        33    /* Base 32 text, and a NUL */
+#define WIRE_TLS_BYTES   6     /* Standalone empty GGEP TLS marker */
 
 struct wireHeader
   {
@@ -76,6 +77,7 @@ struct wirePush
     unsigned int   index;
     int            ip;
     int            port;
+    int            tls;       /* Callback endpoint only */
   };
 
 struct wireVendor
@@ -94,6 +96,7 @@ struct wireHits
     char           vendor[5];
     int            push;      /* 1 yes, 0 no, -1 not stated */
     int            busy;      /* Likewise */
+    int            tls;       /* Empty TLS marker for this ip and port only */
     struct gnet_id servent;
     struct wireReader results; /* For wireReadHit */
   };
@@ -151,6 +154,10 @@ extern int wireReadHit(struct wireReader *results, struct wireHit *hit);
 extern int wireReadHosts(const void *message, int length,
                          const struct gnet_id *id,
                          struct wireHost hosts[], int max);
+/* tls receives one boolean per returned host, not per packed address. */
+extern int wireReadHostsTLS(const void *message, int length,
+                            const struct gnet_id *id,
+                            struct wireHost hosts[], int max, unsigned char tls[]);
 
 /* Finds an extension in a GGEP block and decodes its value into out. Returns
    the length of the value, or -1 */
@@ -164,6 +171,7 @@ extern void wireWrite32(struct wireWriter *w, unsigned int value);
 extern void wireWriteIP(struct wireWriter *w, int ip);
 extern void wireWriteBytes(struct wireWriter *w, const void *data, int length);
 extern void wireWriteString(struct wireWriter *w, const char *string);
+extern void wireWriteTLS(struct wireWriter *w);
 extern void wirePrintf(struct wireWriter *w, const char *format, ...);
 
 /* wireFinish fills in the payload length and returns the length of the whole

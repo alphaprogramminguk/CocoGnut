@@ -27,7 +27,9 @@ const struct optionField fields[OPTION_COUNT] = {
   {"RememberSearches", "Remember searches", &options.rememberSearches, 1, 0, 1},
   {"RememberWindowPosition", "Remember window position", &options.rememberWindow, 1, 0, 1},
   {"ShowFiletypeSprites", "Show filetype icons", &options.sprites, 1, 0, 1},
-  {"ShowProgressBars", "Show progress bars", &options.progress, 1, 0, 1}
+  {"ShowProgressBars", "Show progress bars", &options.progress, 1, 0, 1},
+  {"FindMoreSources", "Find more sources by hash", &options.discovery, 0, 0, 1},
+  {"PeerTLS", "TLS after restart", &options.tls, 1, 0, 2}
 };
 
 int optionNumber(int index, const char *text)

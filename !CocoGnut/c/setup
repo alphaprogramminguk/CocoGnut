@@ -3,6 +3,7 @@
 #include "cocognut.h"
 #include "setup.h"
 #include "options.h"
+#include "peer_tls.h"
 #include "choices.h"
 
 #include "connection_lib.h"
@@ -578,6 +579,7 @@ void setupReadConfig(void)
   if (!optionsLoad(file))
     choicesError("Could not read transfer and display options");
   choicesApply();
+  peerTLSInit(options.tls);
 
   // Other, presently non-configurable variables
 

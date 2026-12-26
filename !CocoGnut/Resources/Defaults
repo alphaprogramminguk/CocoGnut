@@ -10,6 +10,8 @@ IPAddress=
 | Gnutellanet Connections
 
 AllowIncoming=1
+| Peer TCP encryption after restart: 0 off, 1 prefer, 2 require
+PeerTLS=1
 
 GnetPeerMode=0
 GnetMin=0
@@ -35,6 +37,8 @@ DirectoryComplete=<CocoGnut$Dir>.^.Complete
 MaxDownloads=32
 MaxSingleHost=1
 MaxSourcesPerDownload=3
+| Search the network by file hash for extra download sources
+FindMoreSources=1
 UseTigerTrees=1
 AutoClearCompleted=0
 | Timeout in seconds; both speed limits in KiB/s (0 is unlimited)

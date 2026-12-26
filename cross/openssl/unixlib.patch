@@ -1,0 +1,17 @@
+--- a/crypto/mem.c
++++ b/crypto/mem.c
+@@ -252,6 +252,13 @@
+     /* Allow non-malloc() allocations as long as no malloc_impl is provided. */
+     if (malloc_impl == CRYPTO_malloc) {
+-#if defined(_BSD_SOURCE) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L)
++#if defined(__riscos__)
++        /* RISC OS port: stock UnixLib Rel6 lacks the posix_memalign wrapper. */
++        if (alignment < sizeof(void *) || (alignment & (alignment - 1)) != 0
++            || alignment > INT_MAX || num > INT_MAX - alignment)
++            return NULL;
++        *freeptr = memalign(alignment, num);
++        return *freeptr;
++#elif defined(_BSD_SOURCE) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L)
+         if (posix_memalign(&ret, alignment, num))
+             return NULL;
+         *freeptr = ret;

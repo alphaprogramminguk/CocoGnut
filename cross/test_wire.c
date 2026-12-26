@@ -91,9 +91,10 @@ static void decodeAll(const void *message, int length)
   struct wirePong pong; struct wireBye bye; struct wireQuery query;
   struct wirePush push; struct wireVendor vendor; struct wireHits hits;
   struct wireHit hit; struct wireHost hosts[300];
+  unsigned char tls[300];
   int i;
 
-  wireReadHosts(message, length, message, hosts, 300);
+  wireReadHostsTLS(message, length, message, hosts, 300, tls);
   wireReaderInit(&r, message, length);
   if (!wireReadHeader(&r, &h)) return;
 #define TRY(call) do { struct wireReader c = r; calls += call; } while (0)
@@ -129,8 +130,10 @@ static int makeHits(unsigned char *buf, int size)
   wireWrite32(&w, 9); wireWrite32(&w, -1); wireWriteString(&w, "c");
   /* 5 GB, as COBS encodes it */
   wireWriteString(&w, "\xC3\xC2LF\x46\x01\x01\x01\x03\x40\x01");
-  wireWriteBytes(&w, "GTKG", 4); wireWrite8(&w, 2);
-  wireWrite8(&w, 1 | 4); wireWrite8(&w, 1);
+  wireWriteBytes(&w, "GTKG", 4); wireWrite8(&w, 4);
+  wireWrite8(&w, 1 | 4 | 0x20); wireWrite8(&w, 1 | 0x20);
+  wireWrite16(&w, 0);
+  wireWriteTLS(&w);
   wireWriteBytes(&w, &id, 16);
   return wireFinish(&w);
 }
@@ -185,6 +188,100 @@ static void testIdentity(void)
   assert(readOne("", &hit) && !hit.root.present && !hit.sha1[0]);
 }
 
+static void testPushTLS(void)
+{
+  unsigned char buf[WIRE_HEADER + 26 + WIRE_TLS_BYTES + 1];
+  struct wireWriter w;
+  struct wireReader r;
+  struct wireHeader h;
+  struct wirePush push;
+  int length, i;
+
+  wireWriterInit(&w, buf, sizeof(buf) - 1);
+  wireWriteHeader(&w, &id, 0x40, 4, 0);
+  wireWriteBytes(&w, &id, 16);
+  wireWrite32(&w, 42);
+  wireWriteIP(&w, 0x04030201);
+  wireWrite16(&w, 6346);
+  length = wireFinish(&w);
+  assert(length == WIRE_HEADER + 26);
+  wireReaderInit(&r, buf, length);
+  assert(wireReadHeader(&r, &h) && wireReadPush(&r, &push) && !push.tls);
+  wireWriteTLS(&w);
+  length = wireFinish(&w);
+  assert(length == WIRE_HEADER + 26 + WIRE_TLS_BYTES);
+  assert(!memcmp(buf + WIRE_HEADER + 26, "\xC3\x83TLS\x40", 6));
+  wireReaderInit(&r, buf, length);
+  assert(wireReadHeader(&r, &h) && h.length == 32 && wireReadPush(&r, &push));
+  assert(push.tls && !memcmp(&push.servent, &id, 16) && push.index == 42);
+  assert(push.ip == 0x04030201 && push.port == 6346);
+  for (i = 0; i < h.length; i++) {
+    wireReaderInit(&r, buf + WIRE_HEADER, i);
+    assert(wireReadPush(&r, &push) == (i >= 26) && !push.tls);
+  }
+  buf[length - 1] = 0x41;
+  buf[length] = 0;
+  wireReaderInit(&r, buf + WIRE_HEADER, h.length + 1);
+  assert(wireReadPush(&r, &push) && !push.tls);
+}
+
+static void testTLS(void)
+{
+  unsigned char buf[2048], tls[9];
+  struct wireReader r;
+  struct wireHits hits;
+  struct wireWriter w;
+  struct wireHost hosts[9];
+  int length = makeHits(buf, sizeof(buf)), i;
+  unsigned char *marker = buf + length - 16 - 6;
+
+#define NO_HINT() do { \
+  wireReaderInit(&r, buf + WIRE_HEADER, length - WIRE_HEADER); \
+  assert(wireReadHits(&r, &hits) && !hits.tls); \
+} while (0)
+  marker[-5] = 2; NO_HINT(); /* No scanning past the declared open data */
+  marker[-5] = 255; NO_HINT();
+  marker[-5] = 4; marker[-3] = 1; NO_HINT();
+  marker[-3] |= 0x20; marker[1] = 3; NO_HINT(); /* Missing last entry */
+  marker[1] = 0x83; marker[5] = 0x41; NO_HINT(); /* GUID is not payload */
+  buf[length++] = 0; NO_HINT(); /* Complete but non-empty TLS */
+  marker[-5] = 2; marker[-4] = 5; marker[-3] = 1;
+  memcpy(marker - 2, &id, 16);
+  length = marker - 2 - buf + 16;
+  NO_HINT(); /* Legacy two-byte QHD, no GGEP */
+  assert(hits.push == 1 && hits.busy == 0 && !memcmp(&hits.servent, &id, 16));
+#undef NO_HINT
+
+  wireWriterInit(&w, buf, sizeof(buf));
+  wireWriteHeader(&w, &id, 1, 1, 0);
+  wireWrite16(&w, 6346); wireWriteIP(&w, 0); wireWrite32(&w, 0); wireWrite32(&w, 0);
+  wireWriteBytes(&w, "\xC3\x03IPP", 5); wireWrite8(&w, 0x40 | 54);
+  for (i = 0; i < 9; i++) {
+    wireWriteIP(&w, i == 1 ? 0x0100000A : 0x04040808);
+    wireWrite16(&w, 6346 + i);
+  }
+  wireWriteBytes(&w, "\x87IPP_TLS\x42\xA1\x80", 11);
+  length = wireFinish(&w);
+  assert(wireReadHostsTLS(buf, length, &id, hosts, 9, tls) == 8);
+  for (i = 0; i < 8; i++) {
+    assert(hosts[i].port == 6346 + i + (i > 0));
+    assert(tls[i] == (i == 0 || i == 1 || i == 6 || i == 7));
+  }
+  for (i = WIRE_HEADER + 14; i < length; i++) {
+    buf[i] ^= 0xFF;
+    decodeAll(buf, length);
+    buf[i] ^= 0xFF;
+  }
+  buf[length - 3] = 0x41; w.length--; length = wireFinish(&w);
+  assert(wireReadHostsTLS(buf, length, &id, hosts, 9, tls) == 8);
+  assert(tls[6] && !tls[7]); /* Missing trailing zero bytes */
+  buf[length - 2] = 0x42;
+  assert(wireReadHostsTLS(buf, length, &id, hosts, 9, tls) == 8);
+  for (i = 0; i < 8; i++) assert(!tls[i]);
+  buf[0]++;
+  assert(wireReadHostsTLS(buf, length, &id, hosts, 9, tls) == -1);
+}
+
 static void testMessages(void)
 {
   unsigned char buf[2048], raw[20] = {0};
@@ -198,7 +295,7 @@ static void testMessages(void)
   wireReaderInit(&r, buf, length);
   assert(wireReadHeader(&r, &h) && h.type == 0x81 && h.length == length - 23);
   assert(wireReadHits(&r, &hits) && hits.port == 53981 && hits.ip == 0x04030201);
-  assert(!strcmp(hits.vendor, "GTKG") && hits.push == 1 && hits.busy == 0);
+  assert(!strcmp(hits.vendor, "GTKG") && hits.push == 1 && hits.busy == 0 && hits.tls);
   assert(!memcmp(&hits.servent, &id, 16));
   assert(wireReadHit(&hits.results, &hit) && hit.index == 7 && hit.size == 123456);
   assert(!strcmp(hit.info, "128 kbps") && !strcmp(hit.sha1, "PLSTHIPQGSSZTS5FJUPAKUZWUGYQYPFB"));
@@ -422,6 +519,8 @@ int main(int argc, char **argv)
   srand(1);
   testPolicy();
   testIdentity();
+  testTLS();
+  testPushTLS();
   testMessages();
   testToFont(); /* Before the alphabet is changed */
   testCharset();

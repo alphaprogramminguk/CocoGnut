@@ -8,6 +8,9 @@
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <openssl/err.h>
+#include <openssl/rand.h>
+#include <openssl/ssl.h>
 
 #ifdef __riscos__
 #include <kernel.h>
@@ -20,20 +23,31 @@
 #define MAX_ENTRIES 256
 /* A peer that never sends an LF must not eat all our memory */
 #define MAX_LINE 65536
+#define MAX_TLS 64
+#define MAX_HANDSHAKES 16
+#define MAX_WRITE 16384
 
 struct entry
 {
   int   used;
   int   fd;      /* -1 until the socket exists */
-  int   state;   /* ENET_CONNECTED means "ask the socket", or a failure */
+  int   state;   /* TCP state or sticky failure; zero for listener/UDP */
   int   ip;      /* network byte order */
   int   port;
   char *host;    /* only while the name is being looked up */
   char *line;    /* start of a line that has not been handed over yet */
   int   lineLength;
+  SSL  *tls;
+  int   ready;
+  char *retry;   /* one blocked SSL_write, then any uncredited suffix */
+  int   retryLength;
+  int   credited;
+  int   blocked;
 };
 
 static struct entry entries[MAX_ENTRIES];
+static SSL_CTX *clientContext, *serverContext;
+static int tlsCount, handshakes;
 
 static struct entry *findEntry(int sock)
 {
@@ -63,7 +77,8 @@ static int newEntry(void)
 
 static int wouldBlock(void)
 {
-  return errno == EWOULDBLOCK || errno == EINPROGRESS || errno == EALREADY;
+  return errno == EWOULDBLOCK || errno == EAGAIN ||
+         errno == EINPROGRESS || errno == EALREADY;
 }
 
 static int errorToState(void)
@@ -119,11 +134,8 @@ static int tryConnect(struct entry *e)
 
 static void startConnect(struct entry *e)
 {
-  int state;
-
   e->fd    = newSocket(SOCK_STREAM);
-  state    = e->fd < 0 ? ENET_TOOMANYSOCKETS : tryConnect(e);
-  e->state = state < 0 ? state : ENET_CONNECTED;
+  e->state = e->fd < 0 ? ENET_TOOMANYSOCKETS : tryConnect(e);
 }
 
 int netResolve(const char *name, int *ip)
@@ -199,6 +211,116 @@ int netConnectToHost(const char *host, int port)
   return sock;
 }
 
+/* One ephemeral identity per run, never written to disc. */
+static int serverIdentity(SSL_CTX *ctx)
+{
+  EVP_PKEY *key = EVP_EC_gen("prime256v1");
+  X509 *cert = X509_new();
+  X509_NAME *name = cert ? X509_get_subject_name(cert) : NULL;
+  int ok = key && name &&
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) &&
+    X509_gmtime_adj(X509_getm_notBefore(cert), -3600L) &&
+    X509_gmtime_adj(X509_getm_notAfter(cert), 31536000L) &&
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                               (const unsigned char *)"CocoGnut", -1, -1, 0) &&
+    X509_set_issuer_name(cert, name) && X509_set_pubkey(cert, key) &&
+    X509_sign(cert, key, EVP_sha256()) > 0 &&
+    SSL_CTX_use_certificate(ctx, cert) && SSL_CTX_use_PrivateKey(ctx, key) &&
+    SSL_CTX_check_private_key(ctx);
+
+  X509_free(cert);
+  EVP_PKEY_free(key);
+  return ok;
+}
+
+static SSL_CTX *peerContext(int server)
+{
+  SSL_CTX **slot = server ? &serverContext : &clientContext;
+  SSL_CTX *ctx;
+
+  if (*slot)
+    return *slot;
+
+  ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
+  if (!ctx || !SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
+      !SSL_CTX_set_max_early_data(ctx, 0) ||
+      (server && (!SSL_CTX_set_num_tickets(ctx, 0) || !serverIdentity(ctx))))
+  {
+    SSL_CTX_free(ctx);
+    return NULL;
+  }
+
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+  SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION | SSL_OP_NO_TICKET);
+  SSL_CTX_clear_mode(ctx, SSL_MODE_AUTO_RETRY);
+  SSL_CTX_set_mode(ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
+  *slot = ctx;
+  return ctx;
+}
+
+int netStartTLS(int sock, int server)
+{
+  struct entry *e = findEntry(sock);
+  SSL_CTX *ctx;
+
+  if (!e)
+    return ENET_BADHANDLE;
+  if (e->state < 0)
+    return e->state;
+  if (!e->state || e->tls || e->lineLength)
+    return e->state = ENET_TLSFAILED;
+  if (tlsCount >= MAX_TLS || handshakes >= MAX_HANDSHAKES)
+    return e->state = ENET_TOOMANYSOCKETS;
+
+  ERR_clear_error();
+  if (RAND_status() != 1 || !(ctx = peerContext(server)) ||
+      !(e->tls = SSL_new(ctx)))
+    return e->state = ENET_TLSFAILED;
+
+  tlsCount++;
+  handshakes++;
+  if (!SSL_set_fd(e->tls, e->fd))
+    return e->state = ENET_TLSFAILED;
+  if (server)
+    SSL_set_accept_state(e->tls);
+  else
+    SSL_set_connect_state(e->tls);
+  return 0;
+}
+
+int netEncrypted(int sock)
+{
+  struct entry *e = findEntry(sock);
+  return e && e->state == ENET_CONNECTED && e->ready;
+}
+
+int netDetectTLS(int sock)
+{
+  struct entry *e = findEntry(sock);
+  unsigned char c;
+  int got;
+
+  if (!e || e->state != ENET_CONNECTED || e->tls || e->lineLength)
+    return ENET_NOTCONNECTED;
+  got = recv(e->fd, &c, 1, MSG_PEEK);
+  if (got == 1)
+    return c == 0x16;
+  return got < 0 && wouldBlock() ? 2 : ENET_NOTCONNECTED;
+}
+
+static int tlsResult(struct entry *e, int result)
+{
+  int error;
+
+  if (result > 0)
+    return result;
+  error = SSL_get_error(e->tls, result);
+  if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
+    return 0;
+  return e->state = error == SSL_ERROR_ZERO_RETURN ? ENET_NOTCONNECTED : ENET_TLSFAILED;
+}
+
 int netCheckConnectionState(int sock)
 {
   struct entry *e = findEntry(sock);
@@ -206,6 +328,9 @@ int netCheckConnectionState(int sock)
 
   if (e == NULL)
     return ENET_BADHANDLE;
+
+  if (e->state < 0)
+    return e->state;
 
   if (e->host != NULL)
   {
@@ -223,7 +348,18 @@ int netCheckConnectionState(int sock)
       startConnect(e);
   }
 
-  return e->state < 0 ? e->state : tryConnect(e);
+  if (e->state == ENET_CONNECTING)
+    e->state = tryConnect(e);
+  if (e->state != ENET_CONNECTED || !e->tls || e->ready)
+    return e->state ? e->state : ENET_NOTCONNECTED;
+
+  ERR_clear_error();
+  state = tlsResult(e, SSL_do_handshake(e->tls));
+  if (state <= 0)
+    return state ? state : ENET_CONNECTING;
+  e->ready = 1;
+  handshakes--;
+  return ENET_CONNECTED;
 }
 
 void netCloseSocket(int sock)
@@ -233,6 +369,20 @@ void netCloseSocket(int sock)
   if (e == NULL)
     return;
 
+  if (e->tls)
+  {
+    if (!e->ready)
+      handshakes--;
+    else if (!e->blocked && (e->state == ENET_CONNECTED ||
+                             e->state == ENET_NOTCONNECTED))
+    {
+      ERR_clear_error();
+      SSL_shutdown(e->tls); /* best effort, never wait for the peer */
+    }
+    SSL_free(e->tls);
+    tlsCount--;
+    free(e->retry);
+  }
   if (e->fd >= 0)
     close(e->fd);
 
@@ -293,6 +443,7 @@ int netAccept(int sock)
   }
 
   entries[client].fd   = fd;
+  entries[client].state = ENET_CONNECTED;
   entries[client].ip   = addr.sin_addr.s_addr;
   entries[client].port = ntohs(addr.sin_port);
   return client;
@@ -303,23 +454,86 @@ int netSendData(int sock, const void *buffer, int length)
   struct entry *e = findEntry(sock);
   int sent;
 
-  if (e == NULL || e->fd < 0)
+  if (!e || e->state <= 0 || length < 0)
     return ENET_NOTCONNECTED;
+  if (e->state == ENET_CONNECTING)
+    return 0;
 
-  sent = send(e->fd, buffer, length, 0);
-  return sent >= 0 ? sent : wouldBlock() ? 0 : -1;
+  if (!e->tls)
+  {
+    sent = send(e->fd, buffer, length, 0);
+    return sent >= 0 ? sent : wouldBlock() ? 0 : -1;
+  }
+  if (!length || !e->ready)
+    return 0;
+
+  if (!e->retry)
+  {
+    if (length > MAX_WRITE)
+      length = MAX_WRITE;
+    ERR_clear_error();
+    sent = tlsResult(e, SSL_write(e->tls, buffer, length));
+    if (sent)
+      return sent;
+
+    /* OpenSSL needs the same bytes and length on every retry. The caller
+       may append packets, move the queue or have a smaller bandwidth grant. */
+    e->retry = malloc(length);
+    if (!e->retry)
+      return e->state = ENET_NOMEMORY;
+    memcpy(e->retry, buffer, length);
+    e->retryLength = length;
+    e->credited = 0;
+    e->blocked = 1;
+    return 0;
+  }
+
+  if (length > e->retryLength - e->credited)
+    length = e->retryLength - e->credited;
+  if (memcmp(buffer, e->retry + e->credited, length))
+    return e->state = ENET_TLSFAILED;
+  if (e->blocked)
+  {
+    ERR_clear_error();
+    sent = tlsResult(e, SSL_write(e->tls, e->retry, e->retryLength));
+    if (sent <= 0)
+      return sent;
+    e->blocked = 0;
+  }
+  e->credited += length;
+  if (e->credited == e->retryLength)
+  {
+    free(e->retry);
+    e->retry = NULL;
+  }
+  return length;
+}
+
+static int readStream(struct entry *e, void *buffer, int length, int peek)
+{
+  int got;
+
+  if (!e || e->state <= 0 || length < 0)
+    return ENET_NOTCONNECTED;
+  if (e->state == ENET_CONNECTING)
+    return 0;
+
+  if (e->tls)
+  {
+    /* After SSL_write WANT_WRITE only the exact write may drive I/O. */
+    if (!length || !e->ready || e->blocked)
+      return 0;
+    ERR_clear_error();
+    got = peek ? SSL_peek(e->tls, buffer, length) : SSL_read(e->tls, buffer, length);
+    return tlsResult(e, got);
+  }
+  got = recv(e->fd, buffer, length, peek ? MSG_PEEK : 0);
+  return got >= 0 ? got : wouldBlock() ? 0 : -1;
 }
 
 int netReadData(int sock, void *buffer, int length)
 {
-  struct entry *e = findEntry(sock);
-  int got;
-
-  if (e == NULL || e->fd < 0)
-    return ENET_NOTCONNECTED;
-
-  got = recv(e->fd, buffer, length, 0);
-  return got >= 0 ? got : wouldBlock() ? 0 : -1;
+  return readStream(findEntry(sock), buffer, length, 0);
 }
 
 int netOpenUDP(void)
@@ -344,7 +558,7 @@ int netSendTo(int sock, int ip, int port, const void *buffer, int length)
   struct entry *e = findEntry(sock);
   struct sockaddr_in addr;
 
-  if (e == NULL || e->fd < 0)
+  if (e == NULL || e->fd < 0 || e->state)
     return ENET_NOTCONNECTED;
 
   fillAddress(&addr, ip, port);
@@ -358,7 +572,7 @@ int netReceiveFrom(int sock, void *buffer, int length, int *ip, int *port)
   socklen_t size = sizeof(addr);
   int got;
 
-  if (e == NULL || e->fd < 0)
+  if (e == NULL || e->fd < 0 || e->state)
     return ENET_NOTCONNECTED;
 
   got = recvfrom(e->fd, buffer, length, 0, (struct sockaddr *)&addr, &size);
@@ -381,7 +595,7 @@ int netReadLine(int sock, char *buffer, int size, int eol,
   *status = 0;
   *length = 0;
 
-  if (e == NULL || e->fd < 0)
+  if (!e || e->state <= 0)
     return ENET_NOTCONNECTED;
 
   if (eol != ENET_EOL_LF)
@@ -391,10 +605,10 @@ int netReadLine(int sock, char *buffer, int size, int eol,
   {
     /* Take nothing after the LF: binary data may follow the last header, and
        that is read with netReadData */
-    got = recv(e->fd, chunk, sizeof(chunk), MSG_PEEK);
+    got = readStream(e, chunk, sizeof(chunk), 1);
 
     if (got <= 0)
-      return got == 0 || wouldBlock() ? 0 : -1;
+      return got;
 
     lf = memchr(chunk, '\n', got);
 
@@ -413,14 +627,14 @@ int netReadLine(int sock, char *buffer, int size, int eol,
       return ENET_NOMEMORY;
 
     e->line = bigger;
-    got = recv(e->fd, e->line + e->lineLength, got, 0);
+    got = readStream(e, e->line + e->lineLength, got, 0);
 
-    if (got < 0)
-      return -1;
+    if (got <= 0)
+      return got;
 
     e->lineLength += got;
 
-    if (lf == NULL)
+    if (e->line[e->lineLength - 1] != '\n')
       return 0;
   }
 
@@ -446,6 +660,13 @@ int netSocketClosed(int sock)
 
   if (e == NULL || e->fd < 0)
     return ENET_NOTCONNECTED;
+
+  if (e->state < 0)
+    return 1;
+  if (e->lineLength && e->line[e->lineLength - 1] == '\n')
+    return 0;
+  if (e->tls)
+    return !SSL_pending(e->tls) && readStream(e, &c, 1, 1) < 0;
 
   return recv(e->fd, &c, 1, MSG_PEEK) == 0;
 }
@@ -497,6 +718,7 @@ char *netDecodeState(int state)
     case ENET_CONNECTIONREFUSED: return "Connection refused";
     case ENET_ADDRESSINUSE:      return "Unable to bind to port, port in use";
     case ENET_NOCONNECTION:      return "No client connected";
+    case ENET_TLSFAILED:         return "TLS failed";
     case ENET_NOTCONNECTED:      return "EasyNet handle has yet to connect";
     case ENET_BADHANDLE:         return "Bad EasyNet handle";
     case ENET_NOMEMORY:          return "EasyNet: Not enough memory to establish connection";

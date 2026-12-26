@@ -23,7 +23,7 @@
 
     <h2 id="start">Quick start</h2>
     <ol>
-      <li>You need RISC OS 3.50 or later, 10MB free memory and an internet connection. Check that <code>!System</code> has SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.</li>
+      <li>You need RISC OS 3.50 or later, 24MB free memory and an internet connection. Check that <code>!System</code> has SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.</li>
       <li>Double-click on <code>!CocoGnut</code>. The first time, it opens its configuration as a text file. The defaults suit most people, so just save it.</li>
       <li>Double-click on <code>!CocoGnut</code> again. Its icon appears on the icon bar.</li>
       <li>Click on the icon to open the main window. CocoGnut looks for other computers and connects to them, which can take a few minutes. The leaf at the bottom left stops flashing once there are enough connections.</li>
@@ -48,7 +48,7 @@
     <h3>Magnet links</h3>
     <p>Paste a <code>magnet:?</code> link into the search box and press Return. CocoGnut searches for the file by checksum, even if people have given it different names. Choose a result and download it in the usual way. Opening a link doesn't start a download.</p>
     <p>The search box takes links up to 2,048 characters long. You can also drag a text or URI file containing a link to the main window. If CocoGnut is already running, it can accept short links sent directly by other applications using OpenURL.</p>
-    <p>On systems with AcornURI, open the directory containing <code>!CocoGnut</code> in the Filer first. If no other application handles magnet links, AcornURI can then start CocoGnut for you.</p>
+    <p>On systems with AcornURI, finish the first-time setup and open the directory containing <code>!CocoGnut</code> in the Filer. If no other application handles magnet links, AcornURI can then start CocoGnut for you.</p>
     <p>To start CocoGnut from a script, run <code>&lt;CocoGnut$Dir&gt;.!RunImage</code> with one quoted magnet link after setting up the modules and Wimp slot as in <code>!Run</code>. Only put trusted text on a command line. If CocoGnut is already running or the link came from a website, paste it into Search instead.</p>
     <p>Use Result, Copy magnet to put a link on the clipboard. To copy a link for a file you're sharing, drag the file from the Filer to the CocoGnut icon on the icon bar. The file must already have a checksum.</p>
     <p>The link needs a Gnutella SHA-1 checksum (<code>urn:sha1:</code>) or a bitprint (<code>urn:bitprint:</code>). A BitTorrent link with only a torrent hash won't work. Some parts of the Gnutella network don't pass on checksum searches, so you may find fewer results than when searching by name.</p>
@@ -60,7 +60,8 @@
     <h3>Downloading from several people at once</h3>
     <p>Choose one result as usual. If several people have the same file, CocoGnut can ask each of them for a different part. You see one download, and cancelling it stops all the parts.</p>
     <p>CocoGnut looks for results with the same size and SHA-1 checksum, even if the names differ. A matching name alone isn't enough. It can only fetch parts from computers it can reach directly. If there's only one suitable source, or there's 64KB or less left to fetch, the download works as before.</p>
-    <p>For popular files, give the search a few seconds to find more copies before choosing Download. A new result won't interrupt a download already in progress, but it can help on the next attempt.</p>
+    <p>You don't have to wait for all the results before choosing Download. CocoGnut can put new sources to work as they turn up. It measures how fast each computer sends useful data and can replace a slow or unreliable one. When you quit, it saves up to 16 addresses for each unfinished download.</p>
+    <p>To look for extra copies in the background, tick Find more sources by hash in Choices. CocoGnut searches for the checksum rather than the filename. Anyone who knows the checksum can tell which file you're after. Pausing stops new searches for that file, but a request already queued for transmission can still go out.</p>
     <p>By default CocoGnut uses up to three sources per file. To use just one, choose Configure from the icon bar menu, set the number of sources per file to 1 and click Save.</p>
     <h3>Resuming and checking files</h3>
     <p>A bitprint includes a second checksum called a Tiger Tree Hash. If a source supplies the matching tree, CocoGnut can check individual pieces as they arrive instead of waiting until the end to spot damage. If it can't get the tree, it can still check the finished file against the bitprint.</p>
@@ -80,12 +81,15 @@
       <dt>Gnutellanet</dt><dd>The computers you are connected to. CocoGnut connects to a few well-connected ones, known as ultrapeers, and they pass your searches on. The default is three and the most it will use is four. CocoGnut looks for ultrapeers on different networks, so it may take a while to fill the list.</dd>
       <dt>Uploads and Downloads</dt><dd>Files on their way out and in.</dd>
       <dt>Search and Monitor</dt><dd>Your searches, and those other people are making. Some of the latter may be offensive. You can turn the monitor off in its window.</dd>
-      <dt>Statistics</dt><dd>Counts of network messages, which most people can ignore.</dd>
+      <dt>Statistics</dt><dd>Counts of the different types of network message sent and received.</dd>
     </dl>
+    <h3>Checking your connection</h3>
+    <p>Choose Diagnostics from the GnutellaNet menu to check which ultrapeers are connected, how CocoGnut is finding hosts and why a connection closed. If incoming TCP is unknown, CocoGnut hasn't seen enough evidence to tell whether other people can connect to you.</p>
+    <p>TLS means the connection is encrypted. Plain means it isn't. TLS stops someone listening in from reading the traffic on that connection, but it doesn't prove who is at the other end or hide your IP address. An encrypted connection to an ultrapeer doesn't mean the file transfer is encrypted too. Open Properties on the download and look for <strong>active TLS</strong> beside each source.</p>
     <p>The icons at the bottom left show, in order, the state of your connections, whether a firewall is blocking connections to you, whether your shared files are ready, and the numbers of downloads and uploads.</p>
 
     <h2 id="config">Configuration</h2>
-    <p>Choose Configure from the icon bar menu. Click Save to apply your changes. Speed limits take effect straight away. Changes to source and connection limits don't disconnect existing transfers.</p>
+    <p>Choose Configure from the icon bar menu. Click Save to apply your changes. Speed limits take effect straight away. Restart CocoGnut to change the TLS setting.</p>
     <p>Choose Advanced (text) to edit the Choices file directly, for example to change directories or add shares. Save the file and restart CocoGnut after editing it by hand. Each line is an option, an equals sign and a value. For switches, 1 means on and 0 means off.</p>
     <table>
       <tr><th scope="row"><code>Port</code></th><td>The TCP port that others connect to, normally 6346. Forward it on your router if you can.</td></tr>
@@ -94,6 +98,8 @@
       <tr><th scope="row"><code>DirectoryDownloading</code></th><td>Where unfinished downloads are kept.</td></tr>
       <tr><th scope="row"><code>DirectoryComplete</code></th><td>Where finished downloads go.</td></tr>
       <tr><th scope="row"><code>MaxSourcesPerDownload</code></th><td>How many computers to use for one file, from 1 to 8. The default is 3.</td></tr>
+      <tr><th scope="row"><code>FindMoreSources</code></th><td>Search by checksum for more sources. On for new installations, off if your existing Choices file doesn't mention it. CocoGnut waits at least 15 minutes before asking again about the same file.</td></tr>
+      <tr><th scope="row"><code>PeerTLS</code></th><td>0 switches encryption off. 1 (the default) prefers encrypted connections but allows ordinary ones. 2 requires TLS for all TCP connections to other Gnutella users. This can leave you with fewer sources or no connections. It doesn't encrypt UDP or web cache requests.</td></tr>
       <tr><th scope="row"><code>MaxDownloadSpeed</code><br><code>MaxUploadSpeed</code></th><td>Separate limits for all incoming and outgoing file data, in KiB per second. Both default to 0 (unlimited). These limits don't include network messages, headers or Tiger trees.</td></tr>
       <tr><th scope="row"><code>DownloadTimeout</code></th><td>Seconds to allow for 4KB of progress, from 5 to 3600. Normally 60.</td></tr>
       <tr><th scope="row"><code>UseTigerTrees</code></th><td>Normally on. Turn off to skip fetching trees for individual pieces. This doesn't turn off final checksum checks.</td></tr>

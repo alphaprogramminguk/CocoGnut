@@ -2,6 +2,7 @@
 
 #include "cocognut.h"
 #include "search.h"
+#include "discovery.h"
 #include "magnet.h"
 
 #include "connection_lib.h"
@@ -307,8 +308,8 @@ static int usableName(const char *name)
   return i > 0 && i <= 240;
 }
 
-static void processQueryHit(int searchnum, const struct wireHits *hits,
-                            const struct wireHit *hit)
+static int processQueryHit(int searchnum, const struct wireHits *hits,
+                           const struct wireHit *hit)
 {
   struct search *search;
   struct result *result;
@@ -316,12 +317,15 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
 
   search = &ref->gnet.search[searchnum];
 
-  if (!magnetMatches(&search->magnet, hit) ||
-      search->results >= MAX_RESULTS || !usableName(hit->name))
-    return;
-  group = resultGroup(search->array, search->results, hits, hit);
+  if (!magnetMatches(&search->magnet, hit))
+    return FALSE;
+  discoveryPassive(hits, hit);
+  if (!usableName(hit->name))
+    return FALSE;
+  group = search->results >= MAX_RESULTS ? -1 :
+          resultGroup(search->array, search->results, hits, hit);
   if (group < 0)
-    return;
+    return duplicatePush(search->array, search->results, hits, hit);
 
   if (search->results >= search->arraysize)
   {
@@ -329,7 +333,7 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
                       &search->arraysize, (int *)&search->array))
     {
       debug(DEBUG_GNET, DEBUG_FAIL, "Out of memory for search results\n");
-      return;
+      return FALSE;
     }
   }
 
@@ -344,7 +348,7 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
   if (result->filename == NULL || result->localname == NULL)
   {
     clearIndividualResult(result);
-    return;
+    return FALSE;
   }
 
   getHostname(hits->ip, result->iptext);
@@ -377,8 +381,9 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
   if (result->info[0] == 0)
     strcpy(result->info, "-");
 
+  discoveryTLS(hits);
   search->results++;
-  downloadOffer(result);
+  return result->flagPush;
 }
 
 // A packet that only adds rows below the viewport need not recreate any icons.
@@ -407,11 +412,11 @@ static void refreshHits(struct search *s, int firstNew, int oldCapacity)
     checkWindowHeight(ref->win.search, rowCount * 40);
 }
 
-void queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
+int queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
 {
   // Called when a query hit has been received
 
-  int            i, searchnum, before, capacity;
+  int            i, searchnum, before, capacity, route = FALSE;
   struct wireHit hit;
 
   // Find out what search this actually is
@@ -431,14 +436,14 @@ void queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
     // Update failed statistics
     statsIncrement(OUT, DESCRIPTOR_QUERYHIT + 0x100);
 
-    return;
+    return FALSE;
   }
 
   before = ref->gnet.search[searchnum].results;
   capacity = ref->gnet.search[searchnum].arraysize;
   for (i = 0; i < hits->count && !hits->results.bad; i++)
     if (wireReadHit(&hits->results, &hit))
-      processQueryHit(searchnum, hits, &hit);
+      route |= processQueryHit(searchnum, hits, &hit);
 
   debug(DEBUG_GNET, DEBUG_AUTOACTION, "QueryHit: Search %d now has %d " \
         "results\n", searchnum, ref->gnet.search[searchnum].results);
@@ -447,6 +452,8 @@ void queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
       (before != ref->gnet.search[searchnum].results ||
        capacity != ref->gnet.search[searchnum].arraysize))
     refreshHits(&ref->gnet.search[searchnum], before, capacity);
+
+  return route;
 }
 
 void clearIndividualResult(struct result *result)

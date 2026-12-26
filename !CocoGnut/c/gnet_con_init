@@ -4,6 +4,7 @@
 #include "gnet_con_init.h"
 
 #include "connection_lib.h"
+#include "peer_tls.h"
 #include "main.h"
 #include "gnet_hostcache.h"
 #include "gnet_main.h"
@@ -37,6 +38,13 @@ void sendInit(int num, int type)
 
   slot = &ref->gnet.array[num];
 
+  if (type != GNET_GWEBCACHE && peerTLSMode() == 2 &&
+      !peerEncrypted(slot->socket))
+  {
+    closeConnection(num, "TLS required");
+    return;
+  }
+
   wireWriterInit(&w, initString, sizeof(initString));
 
   switch (type)
@@ -61,6 +69,18 @@ void sendInit(int num, int type)
 
   if (type != GNET_GWEBCACHE)
   {
+    if (peerTLSMode())
+      wirePrintf(&w, "X-Features: tls/1.0\r\n");
+
+    // TLS/1.0 is the Gnutella upgrade token, not the TLS version to use.
+    if (peerTLSMode() == 1 && !peerEncrypted(slot->socket) &&
+        (type == GNET_OUTGOING || slot->capabilities.tlsOffer))
+    {
+      wirePrintf(&w, "Upgrade: TLS/1.0\r\n");
+      if (type == GNET_INCOMING)
+        wirePrintf(&w, "Connection: Upgrade\r\n");
+    }
+
     // Ultrapeers only take leaves that can decompress
 
     getHostname(slot->ip, ip);
@@ -151,21 +171,18 @@ void sendOK(int num)
 {
   // Accept the headers of a host we connected to
 
-  if (ref->gnet.array[num].capabilities.acceptDeflate)
-  {
-    static const char ok[] = "GNUTELLA/0.6 200 OK\r\n" \
-                             "Content-Encoding: deflate\r\n\r\n";
+  struct gnet_capabilities *caps = &ref->gnet.array[num].capabilities;
+  char ok[128];
+  struct wireWriter w;
 
-    sendData(num, ok, sizeof(ok) - 1);
-  }
-  else
-  {
-    static const char ok[] = "GNUTELLA/0.6 200 OK\r\n\r\n";
-
-    sendData(num, ok, sizeof(ok) - 1);
-  }
-
-  gnetHandshakeSuccessful(num);
+  wireWriterInit(&w, ok, sizeof(ok));
+  wirePrintf(&w, "GNUTELLA/0.6 200 OK\r\n");
+  if (caps->tlsAccept)
+    wirePrintf(&w, "Connection: Upgrade\r\n");
+  if (caps->acceptDeflate)
+    wirePrintf(&w, "Content-Encoding: deflate\r\n");
+  wirePrintf(&w, "\r\n");
+  sendData(num, ok, w.length);
 }
 
 void getOurIPAddressFromSocket(int socket)
@@ -478,6 +495,25 @@ static void gnetHeader(int num, const char *header, const char *data)
   if (strcasecmp(header, "User-Agent") == 0)
     setUserAgent(num, (char *)data);
 
+  else if (strcasecmp(header, "X-Features") == 0)
+  {
+    // An incoming socket's source port is not a listening port.
+    if (slot->type == GNET_OUTGOING && httpHasWord(data, "tls/1.0"))
+      peerTLSHint(slot->ip, slot->port);
+  }
+  else if (strcasecmp(header, "Upgrade") == 0 &&
+           slot->binary != BINARY_REPLY && peerTLSMode() == 1 &&
+           !peerEncrypted(slot->socket) && httpHasWord(data, "TLS/1.0"))
+  {
+    slot->capabilities.tlsOffer = TRUE;
+    if (slot->type == GNET_OUTGOING)
+      peerTLSHint(slot->ip, slot->port);
+  }
+  else if (strcasecmp(header, "Connection") == 0 &&
+           (slot->type == GNET_OUTGOING || slot->binary == BINARY_REPLY) &&
+           httpHasWord(data, "Upgrade"))
+    slot->capabilities.tlsAccept = TRUE;
+
   else if (strcasecmp(header, "Remote-IP") == 0)
   {
     // The address others see us at. We may only know the local one. Once we
@@ -570,7 +606,7 @@ void processHeader(int num, char line[], int type)
 
   char       header[32];
   const char *data;
-  int        length;
+  size_t     length;
 
   if (type == ICON_GNUTELLANET && ref->gnet.array[num].lines_read++ == 0)
   {

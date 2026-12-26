@@ -4,6 +4,7 @@
 
 #include "cocognut.h"
 #include "connection_lib.h"
+#include "peer_tls.h"
 
 #define CryptRandom_Byte        0x51980
 #define CryptRandom_Stir        0x51981
@@ -397,7 +398,7 @@ int socketConnectToAddr(int ip, int port)
   int socket;
 
   #ifdef ENABLE_NETLIB
-    socket = netConnectToAddr(ip, port);
+    socket = peerConnect(ip, port);
   #else
     E(_swix(ESocket_ConnectToAddr, _INR(0,1)|_OUT(0), ip, port,
             &socket));

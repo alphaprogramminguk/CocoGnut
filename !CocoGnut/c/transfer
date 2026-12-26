@@ -8,6 +8,7 @@
 #include "gnet_con_init.h"
 #include "upload.h"
 #include "download.h"
+#include "discovery.h"
 #include "timeout.h"
 #include "gui_main.h"
 
@@ -16,8 +17,15 @@ void transferCloseConnection(int num, char reason[], int enqueue, int type)
   switch (type)
   {
     case ICON_DOWNLOADS:
+    {
+      struct download *d = &ref->gnet.download[num];
+      if (enqueue && !d->push && !d->ranges && !d->preparing &&
+          (d->status == STATUS_CONNECTED || d->status == STATUS_CONNECTING ||
+           d->status == STATUS_RESOLVING))
+        sourceFailed(&d->sources, d->peer.ip, Time_Monotonic());
       downloadCloseConnection(num, reason, enqueue);
       break;
+    }
 
     case ICON_UPLOADS:
       uploadCloseConnection(num, reason);
@@ -63,25 +71,51 @@ void transferConnectionPoll(int num, int type)
 
   if (type == ICON_DOWNLOADS)
   {
-    socket = ref->gnet.download[num].socket;
-    binary = ref->gnet.download[num].binary;
+    struct download *d = &ref->gnet.download[num];
+    if (d->request)
+    {
+      length = transferSendData(num, d->request + d->sent, d->requestLength - d->sent,
+                                type, TRUE);
+      if (length >= 0 && (d->sent += length) == d->requestLength)
+      {
+        free(d->request);
+        d->request = NULL;
+      }
+      return; // The original header deadline includes blocked writes.
+    }
+    socket = d->socket;
+    binary = d->binary;
   }
   else
   {
-    socket = ref->gnet.upload[num].socket;
-    binary = ref->gnet.upload[num].binary;
+    struct upload *u = &ref->gnet.upload[num];
+    if (u->control)
+    {
+      length = transferSendData(num, u->buf + u->bufPos,
+                                u->bufSize - u->bufPos, type, TRUE);
+      if (length > 0 && (u->bufPos += length) == u->bufSize)
+        u->control = FALSE;
+      return; // Drain before reading a GET or sending any file bytes.
+    }
+    socket = u->socket;
+    binary = u->binary;
   }
 
   if (binary == BINARY_YES)
   {
     struct download *d = type == ICON_DOWNLOADS ? &ref->gnet.download[num] : NULL;
+    unsigned int before = d ? d->received : 0;
+    int skipping = d && d->skip;
     int left = READS_PER_POLL * sizeof(buf);
     if (d)
     {
       d->timeout += bandwidthWait(d->limited);
       left = bandwidthGrant(BW_DOWN, left);
       if (!left)
+      {
+        d->sample.last = Time_Monotonic();
         return;
+      }
       d->limited = FALSE;
     }
     for (i = 0; i < READS_PER_POLL; i++)
@@ -120,11 +154,14 @@ void transferConnectionPoll(int num, int type)
         if (!left)
         {
           d->limited = i + 1 < READS_PER_POLL;
-          return;
+          break;
         }
       }
     }
 
+    if (d && !d->push)
+      sourceObserve(&d->sources, d->peer.ip, &d->sample, Time_Monotonic(),
+                    d->received - before, d->limited || skipping);
     if (type == ICON_UPLOADS)
       uploadPoll(num);
 
@@ -228,6 +265,7 @@ void transferSecondPoll(void)
   // Transfer polls which need to be called every second or so
 
   queuePoll();
+  discoverySecondPoll();
   uploadQueuePoll();
 }
 

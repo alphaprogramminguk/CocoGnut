@@ -13,10 +13,11 @@ for n in charset wire netstream tth thex ranges pieces magnet options bandwidth 
   ln -s "$app/c/$n" "$work/$n.c"
   ln -s "$app/h/$n" "$work/$n.h"
 done
-for n in bigfile connection_lib; do
+for n in bigfile connection_lib peer_tls; do
   ln -s "$app/h/$n" "$work/$n.h"
 done
 ln -s "$zlib/zlib.h" "$work/zlib:zlib.h"
+ln -s "$here/EasyNet/EasyNet.h" "$work/EasyNet:EasyNet.h"
 (cd "$work" && gcc -O2 -w -DHAVE_UNISTD_H -c "$zlib"/*.c)
 flags=(-std=gnu89 -g -O1 -funsigned-char -Wall -Wextra -Wno-comment
        "-fsanitize=address,undefined" -fno-sanitize-recover=all)
@@ -26,22 +27,42 @@ gcc "${flags[@]}" -I"$work" "$here/test_thex.c" "$work"/{thex,tth}.c -o "$work/t
 "$work/test_thex"
 gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_magnet.c" "$work"/{magnet,wire}.c "$work"/*.o -o "$work/test_magnet"
 "$work/test_magnet"
+sed -En '/^#define SEARCH_ENTRIES /p; /^static (icon_handle barIcon|char pending\[|int pendingCount)/p; /^(static )?(void|int) (magnetStartup|magnetShutdown|acceptURI)\(/,/^}/p' "$app/h/cocognut" "$app/c/magnetio" > "$work/magnetio-code.h"
+gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_magnetio.c" "$work"/{magnet,wire}.c "$work"/*.o -o "$work/test_magnetio"
+"$work/test_magnetio"
 gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_wire.c" "$work"/{charset,wire,netstream}.c "$work"/*.o -o "$work/test_wire"
 "$work/test_wire" "$@"
+sed -En '/^#define (MAX_LINE |MAX_GNETS |MAX_ULTRAPEERS |PRIORITY_GNETS |SEARCH_ENTRIES |STATUS_|BINARY_|GNET_|ULTRAPEER |LEGACY |LEAF |ICON_(GNUTELLANET|DOWNLOADS|UPLOADS) )/p; /^struct (gnet|gnet_capabilities)$/,/^ *};/p' "$app/h/cocognut" > "$work/gnet-types.h"
+sed -En '/^enum \{ TLS_DRAIN/p; /^(static )?(void|int) (sendFail|sendInit|gnetHandshakeSuccessful|sendOK|newConnection|cazEgg|notImplemented|httpHasWord|httpVersionHeader|analyseHTTPHeader|firstLine|gnetHeader|gnetHeadersFinished|processHeader|stillConnected|lostConnection|pollLine|roomForPeer|pollUpgrade|connectionPoll|allowIncoming|decodeLine|sendQueued|sendData|sendMessage|getHostname)\(/,/^}/p' "$app"/c/{gnet_con_init,gnet_main} > "$work/gnet-code.h"
+gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_gnet_tls.c" "$work"/{wire,netstream}.c "$work"/*.o -o "$work/test_gnet_tls"
+"$work/test_gnet_tls"
 for n in bandwidth options resultview; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" "$work/$n.c" -o "$work/test_$n"
   "$work/test_$n"
 done
 # Exercise the real polling loops with deterministic sockets and a fake clock.
-sed -En '/^#define (MAX_LINE |STATUS_|BINARY_|ICON_(GNUTELLANET|DOWNLOADS|UPLOADS) )/p; /^struct (download|upload)$/,/^ *};/p' "$app/h/cocognut" > "$work/poll-types.h"
-sed -En '/^#define READS_PER_POLL/p; /^(static )?(void|int) (timeoutSet|timeoutReset|timeoutCheck|sourceReceived|transferStatusNow|transferConnectionPoll|transferSendData|uploadPoll)\(/,/^}/p' "$app"/c/{timeout,ranges,transfer,upload} > "$work/poll-code.h"
-gcc "${flags[@]}" -I"$work" "$here/test_poll.c" "$work/bandwidth.c" -o "$work/test_poll"
-"$work/test_poll"
-for n in layout bg_file; do
+sed -En '/^#define (MAX_LINE |MAX_DOWNLOADS |STATUS_|BINARY_|ICON_(GNUTELLANET|DOWNLOADS|UPLOADS) )/p; /^struct (download|upload)$/,/^ *};/p' "$app/h/cocognut" > "$work/poll-types.h"
+sed -En '/^#define READS_PER_POLL/p; /^(static )?(void|int) (timeoutSet|timeoutReset|timeoutCheck|addDownload|downloadRestore|downloadStart|downloadInitial|downloadSchedule|downloadSlots|chooseHosts|retryPiece|repairPiece|badReply|downloadHeader|downloadHeadersReceived|transferStatusNow|transferConnectionPoll|transferSendData|uploadPoll)\(/,/^}/p' "$app"/c/{timeout,download,transfer,upload} > "$work/poll-code.h"
+sed -En '/^#define (UPLOAD_BUFFER |FORCE_UPLOADCLEAR)/p' "$app/h/cocognut" > "$work/upload-code.h"
+sed -En '/^#define READS_PER_POLL/p; /^(static )?(void|int) (timeoutSet|timeoutReset|timeoutCheck|transferStatusNow|transferConnectionPoll|transferSendData|uploadPoll|uploadCloseConnection|uploadHeadersReceived|uploadConnectedSocket|uploadFillBuffer)\(/,/^}/p' "$app"/c/{timeout,transfer,upload} >> "$work/upload-code.h"
+for n in poll ranges upload; do
+  gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_$n.c" "$work"/{ranges,bandwidth,wire,pieces,thex,tth}.c "$work"/*.o -o "$work/test_$n"
+  "$work/test_$n"
+done
+for n in layout bg_file diagnostics peer_tls; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" -o "$work/test_$n"
   "$work/test_$n"
 done
-gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_ranges.c" "$work"/{ranges,bandwidth,wire,pieces,thex,tth}.c "$work"/*.o -o "$work/test_ranges"
-"$work/test_ranges"
-gcc "${flags[@]}" -I"$here/EasyNet" "$here/EasyNet/test.c" "$here/EasyNet/EasyNet.c" -o "$work/test_net"
+sed -En '/^#define (MAX_DOWNLOADS |MAX_FILESIZE )/p' "$app/h/cocognut" > "$work/state-limits.h"
+sed -En '/^#include <errno.h>/,/^ *\/\/ SEARCH STATES/p' "$app/c/statesave" > "$work/state-code.h"
+sed -En '/^(char hexCharToHex|int hexStringToString|void stringToHexString|void getHostname)\(/,/^}/p' "$app"/c/{connection_lib,gnet_main} > "$work/state-helpers.h"
+for n in statesave discovery; do
+  gcc "${flags[@]}" -ffunction-sections -Wl,--gc-sections -I"$work" -I"$zlib" "$here/test_$n.c" "$work"/{ranges,bandwidth,wire,magnet}.c "$work"/*.o -o "$work/test_$n"
+  "$work/test_$n"
+done
+ssl=(-lssl -lcrypto)
+if [[ -n ${OPENSSL_TEST_INCLUDE:-} ]]; then
+  ssl=(-I"$OPENSSL_TEST_INCLUDE" -l:libssl.so.3 -l:libcrypto.so.3)
+fi
+gcc "${flags[@]}" -I"$here/EasyNet" "$here/EasyNet/test.c" "$here/EasyNet/EasyNet.c" "${ssl[@]}" -o "$work/test_net"
 "$work/test_net"

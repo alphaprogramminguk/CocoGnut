@@ -6,8 +6,8 @@
 struct options
 {
   int tiger, timeout, downloadSpeed, uploadSpeed, autoClear, group;
-  int hideUnavailable, rememberSearches, rememberWindow, sprites, progress;
-  int sources, downloads, single, uploads, uploadSingle;
+  int hideUnavailable, rememberSearches, rememberWindow, sprites, progress, discovery;
+  int sources, downloads, single, uploads, uploadSingle, tls;
 };
 
 extern struct options options;
@@ -18,7 +18,7 @@ struct optionField
   int *value, initial, min, max;
 };
 
-#define OPTION_COUNT 16
+#define OPTION_COUNT 18
 #define CHOICES_LINE 1024
 #define CHOICES_FILE "<Choices$Write>.CocoGnut.Choices"
 #define CHOICES_NEW CHOICES_FILE "New"
