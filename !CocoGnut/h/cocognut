@@ -55,6 +55,7 @@
 
 #include "debug.h"
 #include "wire.h"
+#include "ranges.h"
 #include "charset.h"
 #include "netstream.h"
 
@@ -124,10 +125,7 @@
 #define TIMEOUT_CONNECT 1000       // Timeout on status 'Connecting...'
 #define TIMEOUT_GWEB_CONNECT 2000  // Timeouts for GWebCaches (they have to
                                    // resolve as well)
-#define TIMEOUT_HEADERS 2500       // Timeout when receiving headers
 #define TIMEOUT_BINARY  2000       // Timeout in binary mode
-#define TIMEOUT_TRANS_CONNECT 6000 // Timeout for transfer connecting
-#define TIMEOUT_TRANS_DATA    6000 // Timeout for transfer data
 #define TIMEOUT_PINGSENT 6000      // Timeout after a probe has been sent
 
 #define DELAY_GWEBIP 60 // Number of seconds before we will ask a GWebCache
@@ -530,6 +528,7 @@ struct config
 
     // Downloads
 
+    int   dl_sources;               // Sources for one download
     int   dl_max;                   // Maximum no. of simulataneous d/ls
     int   dl_maxsingle;             // Maximum no. of simulatensous d/ls
                                       // from a single host
@@ -595,6 +594,7 @@ struct settings
 
     // Downloads
 
+    int   dl_sources;               // Sources for one download
     int   dl_max;                   // Maximum no. of simulataneous d/ls
     int   dl_maxsingle;             // Maximum no. of simulatensous d/ls
                                       // from a single host
@@ -676,6 +676,10 @@ struct download
     char   flagBusy;
     struct gnet_id serventid; // Servent identifier for pushes
     char   sha1[WIRE_SHA1];   // Hash of the file, or ""
+
+    struct sources sources;
+    struct ranges *ranges;
+    struct wireHost peer;     // Actual connection, not necessarily the original hit
 
     // Queuing / retrying
 

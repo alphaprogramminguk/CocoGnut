@@ -12,5 +12,5 @@ extern void receivedPush(int num, struct wireReader *body);
 extern void sendPing(int num, int ttl);
 extern void sendMyPong(int num, const struct wireHeader *ping);
 extern void sendQuery(int num, int connection);
-extern void sendPush(int num);
+extern char *sendPush(int num);
 extern void sendQRPTable(int num);

@@ -36,7 +36,9 @@ int bigRead(int file, void *buf, int length, unsigned int position)
 
 int bigWrite(int file, const void *buf, int length, unsigned int position)
 {
-  return _swix(OS_GBPB, _INR(0,4), 1, file, buf, length, position) == NULL;
+  int left;
+  return _swix(OS_GBPB, _INR(0,4) | _OUT(3), 1, file, buf, length, position,
+               &left) == NULL && left == 0;
 }
 
 int bigSize(const char *name, unsigned int *size)

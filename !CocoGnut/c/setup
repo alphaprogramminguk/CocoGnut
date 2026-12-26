@@ -614,6 +614,10 @@ void setupReadConfig(void)
   ref->gnet.config.dl_maxsingle =
   ref->gnet.settings.dl_maxsingle = atoi(input);
 
+  choicesInput(file, "=MaxSourcesPerDownload", input);
+  ref->gnet.config.dl_sources =
+  ref->gnet.settings.dl_sources = sourceLimit(input);
+
   #ifdef ENABLE_FILESTORE
 
     // Max uploads

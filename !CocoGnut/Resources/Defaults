@@ -2,8 +2,6 @@
 
 Version=122
 
-| NB: MaxSingleHost is not yet used
-
 Port=6346
 
 ForceIP=0
@@ -30,6 +28,7 @@ DirectoryComplete=<CocoGnut$Dir>.^.Complete
 
 MaxDownloads=32
 MaxSingleHost=1
+MaxSourcesPerDownload=3
 
 | Uploading
 

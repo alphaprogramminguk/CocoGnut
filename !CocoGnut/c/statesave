@@ -43,6 +43,22 @@ void saveDownloads(void)
         download->status != STATUS_STOPPED     &&
         download->status != STATUS_COMPLETED)
     {
+      const struct wireHost *direct = NULL;
+      char address[16];
+
+      // The push route will not survive a restart. A hash request needs
+      // only a direct address, not that host's index or servent ID.
+      if (download->flagPush && download->sha1[0])
+      {
+        if (!download->ranges && !download->push &&
+            (download->status == STATUS_CONNECTING ||
+             download->status == STATUS_RESOLVING ||
+             download->status == STATUS_CONNECTED))
+          direct = &download->peer;
+        else
+          direct = sourceResume(&download->sources, download->ranges);
+      }
+
       /*
          Save this download - format is:
 
@@ -63,7 +79,10 @@ void saveDownloads(void)
       stringToHexString(&download->serventid, base32);
       fwrite(base32, 32, 1, file);
 
-      fprintf(file, ", %s:%d\n", download->iptext, download->port);
+      if (direct)
+        getHostname(direct->ip, address);
+      fprintf(file, ", %s:%d\n", direct ? address : download->iptext,
+              direct ? direct->port : download->port);
 
       // SHA1 line
 
@@ -71,7 +90,7 @@ void saveDownloads(void)
 
       // Flags line (push, retries)
 
-      fprintf(file, "%d, %d\n", download->flagPush, download->retries);
+      fprintf(file, "%d, %d\n", direct ? FALSE : download->flagPush, download->retries);
 
       // Trailer
 

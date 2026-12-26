@@ -9,16 +9,7 @@ struct try
     int  tried;        /* When we last tried it (0 for never) */
   };
 
-/* Count body bytes before discarding a prefix we already have. */
-static inline int downloadProgress(unsigned int *bytes, unsigned int length)
-{
-  *bytes += length;
-  if (*bytes < 4096)
-    return 0;
-
-  *bytes = 0;
-  return 1;
-}
+#include "ranges.h"
 
 static inline int uploadRoom(const struct upload *slots, int ip, int total,
                              int single)

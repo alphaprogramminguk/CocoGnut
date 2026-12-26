@@ -441,8 +441,8 @@ void alterDownloads(int queue, int action)
 
         case 2:// Start now from queue
           downloadFlipPosition(i);
-          downloadStart(i);
           ref->gnet.dl_trying++;
+          downloadStart(i);
           break;
 
         case 3:// Restart
@@ -458,9 +458,9 @@ void alterDownloads(int queue, int action)
           break;
       }
 
-      // Deselect the row
-
-      listUnselectSelectedRow(i, ICON_DOWNLOADS + (256 * queue));
+      // Moving between windows has already cleared the old selection.
+      if (ref->gnet.download[i].selected)
+        listUnselectSelectedRow(i, ICON_DOWNLOADS + (256 * queue));
     }
   }
 }

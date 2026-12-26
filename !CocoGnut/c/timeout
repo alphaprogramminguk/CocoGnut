@@ -328,10 +328,7 @@ int timeoutCheck(int type, int num)
       switch (download->status)
       {
         case STATUS_CONNECTING:
-          // Let this connection run its course (will timeout
-          // automatically)
-          break;
-
+        case STATUS_RESOLVING:
         case STATUS_CONNECTED:
           if (time >= download->timeout)
           {

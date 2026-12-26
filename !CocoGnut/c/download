@@ -70,7 +70,14 @@ static int downloadReady(int num)
   // If there is no such file, this leaves it at 0
 
   if (!bigSize(download->pathname, &download->received))
+  {
     download->received = 0;
+    if (Filing_GetObjType(download->pathname) != filing_NOTFOUND)
+    {
+      downloadCloseConnection(num, "Cannot check file size", FALSE);
+      return FALSE;
+    }
+  }
 
   if (download->received > download->size)
   {
@@ -90,9 +97,126 @@ static int downloadReady(int num)
   return TRUE;
 }
 
+// Count physical connections independently of the one-row GUI counters.
+// A range worker reserves its place between consecutive requests.
+static int chooseHosts(const struct sources *s, struct wireHost *out, int limit)
+{
+  int used[MAX_DOWNLOADS], i, n = 0;
+  int total = ref->gnet.settings.dl_max;
+  int single = ref->gnet.settings.dl_maxsingle;
+  struct download *d;
+
+  if (total <= 0 || total > MAX_DOWNLOADS)
+    total = MAX_DOWNLOADS;
+  if (single <= 0)
+    single = 1;
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    d = &ref->gnet.download[i];
+    if (d->ranges)
+      n += rangesReserved(d->ranges, used + n);
+    else if (d->status == STATUS_CONNECTING || d->status == STATUS_RESOLVING ||
+             d->status == STATUS_CONNECTED)
+      used[n++] = d->peer.ip;
+  }
+  return sourceSelect(s, used, n, total, single, out, limit);
+}
+
+static void startSingle(int num, struct wireHost host)
+{
+  struct download *d = &ref->gnet.download[num];
+  d->peer = host;
+  if (!d->flagPush)
+  {
+    d->ip = host.ip;
+    d->port = host.port;
+    getHostname(host.ip, d->iptext);
+  }
+  setDownloadStatusText(num, "Connecting...");
+  d->socket = socketConnectToAddr(host.ip, host.port);
+  d->status = STATUS_CONNECTING;
+  if (d->socket < 0)
+    downloadCloseConnection(num, "Cannot open socket", TRUE);
+  else
+    timeoutReset(ICON_DOWNLOADS, num);
+}
+
+static void rangeStatus(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  char text[64];
+  int count = rangesActive(d->ranges);
+  snprintf(text, sizeof(text), "%d source%s, %.1f%%", count,
+           count == 1 ? "" : "s", d->received * 100.0 / d->size);
+  setDownloadStatusText(num, text);
+}
+
+static void releaseSockets(struct download *d)
+{
+  if (d->ranges)
+  {
+    rangesFree(d->ranges);
+    d->ranges = NULL;
+  }
+  else if (d->status == STATUS_CONNECTING || d->status == STATUS_RESOLVING ||
+           d->status == STATUS_CONNECTED)
+    closeSocket(d->socket);
+  d->socket = -1;
+}
+
+void downloadRangesPoll(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  unsigned int before = d->received;
+  int count = rangesActive(d->ranges);
+  struct wireHost fallback;
+
+  switch (rangesPoll(d->ranges, Time_Monotonic(), VERSION, d->sha1,
+                     d->file, &d->received, &fallback))
+  {
+    case RANGE_MORE:
+      if (before != d->received || count != rangesActive(d->ranges))
+        rangeStatus(num);
+      break;
+    case RANGE_DONE:
+      downloadCloseConnection(num, "Completed", FALSE);
+      break;
+    case RANGE_WRITE_ERROR:
+      downloadCloseConnection(num, "Disc full/File error", FALSE);
+      break;
+    case RANGE_BUSY:
+      downloadCloseConnection(num, "Sources busy", TRUE);
+      setTransferRetryTime(num, ref->gnet.settings.retry_503);
+      break;
+    case RANGE_FAILED:
+      downloadCloseConnection(num, "Sources failed", TRUE);
+      setTransferRetryTime(num, ref->gnet.settings.retry_error);
+      break;
+    case RANGE_SINGLE:
+      sourceFallback(&d->sources, d->ranges);
+      // The remaining host already owns a slot. Resume by length as usual.
+      if (!bigClose(d->file))
+      {
+        d->file = 0;
+        downloadCloseConnection(num, "File close error", FALSE);
+        return;
+      }
+      d->file = 0;
+      releaseSockets(d);
+      decrementDownloads(num);
+      ref->gnet.dl_trying++;
+      startSingle(num, fallback);
+      updateStatusIcons(DOWNLOADS);
+      break;
+  }
+}
+
 void downloadStart(int num)
 {
   struct download *download;
+  struct wireHost hosts[MAX_SOURCES];
+  struct sources *s;
+  int count;
 
   download = &ref->gnet.download[num];
 
@@ -107,33 +231,86 @@ void downloadStart(int num)
   if (!downloadReady(num))
     return;
 
-  // We must check whether we are doing a normal connection, or performing
-  // a push
-
-  if (!download->flagPush)
+  download->push = FALSE;
+  s = &download->sources;
+  if (download->flagPush && (!s->count || download->retries % 2))
   {
-    // Try to do a normal download
-
-    strcpy(download->info, "Connecting...");
-
-    // And finally ask EasyNet nicely to connect to the host
-
-    download->socket = socketConnectToAddr(download->ip, download->port);
-
-    download->status = STATUS_CONNECTING;
-    timeoutReset(ICON_DOWNLOADS, num);
+    char *reason = sendPush(num);
+    if (!reason)
+    {
+      if (s->count)
+        download->retries++;
+      return;
+    }
+    if (!s->count)
+    {
+      downloadCloseConnection(num, reason, FALSE);
+      return;
+    }
   }
-  else
+  if (!s->count)
   {
-    // It's a push download
-
-    sendPush(num);
+    downloadCloseConnection(num, "No direct source", FALSE);
+    return;
   }
+  count = chooseHosts(s, hosts, ref->gnet.settings.dl_sources);
+  if (!count)
+  {
+    downloadCloseConnection(num, "Waiting for a slot", TRUE);
+    setTransferRetryTime(num, 5000);
+    return;
+  }
+  download->retries++;
+  download->ranges = rangesStart(hosts, count, download->received, download->size);
+
+  sourceAdvance(s, hosts, download->ranges ? rangesActive(download->ranges) : 1);
+
+  if (!download->ranges)
+  {
+    startSingle(num, hosts[0]);
+    return;
+  }
+  download->file = bigOpen(download->pathname,
+                           download->received ? BIG_UPDATE : BIG_CREATE);
+  if (!download->file)
+  {
+    downloadCloseConnection(num, "Could not open file", TRUE);
+    return;
+  }
+  decrementDownloads(num);
+  download->status = STATUS_CONNECTED;
+  ref->gnet.downloads++;
+  rangeStatus(num);
+  updateStatusIcons(DOWNLOADS);
+}
+
+static int matchSource(struct download *d, const struct result *result)
+{
+  if (!d->sha1[0] || d->size != result->size || strcmp(d->sha1, result->sha1))
+    return FALSE;
+  if (!result->flagPush)
+    sourceAdd(&d->sources, result->ip, result->port, result->flagBusy);
+  return TRUE;
+}
+
+int downloadOffer(const struct result *result)
+{
+  int i;
+  struct download *d;
+  if (result->sha1[0])
+    for (i = 0; i < MAX_DOWNLOADS; i++)
+    {
+      d = &ref->gnet.download[i];
+      if (d->status != STATUS_DOINGSODALL && d->status != STATUS_COMPLETED &&
+          matchSource(d, result))
+        return i;
+    }
+  return -1;
 }
 
 void downloadFile(struct result *result)
 {
-  int    dlnum = -1, position, i, lost;
+  int    dlnum = -1, position, i, j, lost;
   char   *c;
   unsigned int sum = 0;
   struct download *download;
@@ -151,6 +328,20 @@ void downloadFile(struct result *result)
   if (result->size == 0)
   {
     errorReport(0, "There is nothing in this file: %s", result->localname);
+    return;
+  }
+
+  i = downloadOffer(result);
+  if (i >= 0)
+  {
+    download = &ref->gnet.download[i];
+    if (download->status == STATUS_STOPPED)
+    {
+      decrementDownloads(i);
+      download->status = STATUS_RESERVED;
+      ref->gnet.dl_trying++;
+      downloadStart(i);
+    }
     return;
   }
 
@@ -174,6 +365,8 @@ void downloadFile(struct result *result)
 
   position = activeDownloads();
   download = &ref->gnet.download[dlnum];
+  memset(download, 0, sizeof(*download));
+  download->socket = -1;
 
   // File information: its name, its RISC OS name, and full pathname
 
@@ -222,11 +415,34 @@ void downloadFile(struct result *result)
   sprintf(download->pathname, "%s.%s", ref->gnet.config.dir_download,
           download->filename_riscos);
 
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    struct download *other = &ref->gnet.download[i];
+    if (other->status != STATUS_DOINGSODALL && other->status != STATUS_COMPLETED &&
+        !strcasecmp(other->pathname, download->pathname))
+    {
+      errorReport(0, "Another download already uses %s", download->filename_riscos);
+      free(download->filename);
+      free(download->localname);
+      free(download->fontname);
+      free(download->filename_riscos);
+      free(download->pathname);
+      return;
+    }
+  }
+
   download->index     = result->index;
   download->flagPush  = result->flagPush;
   download->flagBusy  = result->flagBusy;
   download->serventid = result->serventid;
-  strcpy(download->sha1, result->sha1);
+  download->size      = result->size;
+  wireCopySha1(download->sha1, result->sha1, strlen(result->sha1));
+  if (!result->flagPush)
+    sourceAdd(&download->sources, result->ip, result->port, result->flagBusy);
+  if (download->sha1[0])
+    for (i = 0; i < ref->gnet.searches; i++)
+      for (j = 0; j < ref->gnet.search[i].results; j++)
+        matchSource(download, &ref->gnet.search[i].array[j]);
 
   // Queue information
 
@@ -238,7 +454,6 @@ void downloadFile(struct result *result)
 
   download->accepted   = FALSE;
   download->received   = 0;
-  download->size       = result->size;
   download->status     = STATUS_RESERVED;
   download->binary     = BINARY_INIT;
   download->push       = FALSE;
@@ -514,7 +729,7 @@ void downloadCheckPoll(void)
   SHA1Final(digest, &context);
   wireSha1Text(digest, hash);
 
-  if (strcmp(hash, download->sha1) == 0)
+  if (download->checked == download->size && strcmp(hash, download->sha1) == 0)
     transferCompleted(num);
   else
     downloadCheckFailed(num);
@@ -611,19 +826,9 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
 
   download = &ref->gnet.download[num];
 
-  switch (download->status)
-  {
-    case STATUS_RESOLVING:
-    case STATUS_CONNECTING:
-    case STATUS_CONNECTED:
-      closeSocket(download->socket);
-      break;
-
-    case STATUS_COMPLETED:
-      // We don't want to change the status if completed
-      return;
-      break;
-  }
+  if (download->status == STATUS_COMPLETED)
+    return;
+  releaseSockets(download);
 
   // Close the file handle
 
@@ -632,6 +837,8 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
     written = bigClose(download->file);
     download->file = 0;
     setFileType(num);
+    if (!written)
+      reason = "File close error";
   }
 
   if (download->status == STATUS_CONNECTED &&
@@ -668,7 +875,7 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
 
 void downloadConnectedSocket(int num)
 {
-  char                send[2048], *filename;
+  char                send[2048], *filename, host[16];
   struct wireWriter   w;
   struct download     *download;
 
@@ -708,10 +915,11 @@ void downloadConnectedSocket(int num)
     free(filename);
   }
 
+  getHostname(download->peer.ip, host);
   wirePrintf(&w, "Host: %s:%d\r\n" \
                  "Connection: close\r\n" \
                  "User-Agent: CocoGnut " VERSION "\r\n",
-             download->iptext, download->port);
+             host, download->push ? download->port : download->peer.port);
 
   if (download->received > 0)
     wirePrintf(&w, "Range: bytes=%u-\r\n", download->received);
@@ -805,7 +1013,7 @@ void downloadHeader(int num, const char *header, const char *data)
 
     if (total > download->size)
       downloadCloseConnection(num, "Larger than expected", FALSE);
-    else if (download->received > 0 && total != download->size)
+    else if ((download->received > 0 || download->sha1[0]) && total != download->size)
       downloadCloseConnection(num, "Different file", FALSE);
     else if (total > 0)
       download->size = total;
@@ -876,14 +1084,7 @@ void clearDownload(int num)
 
   // If the download is in progress, we wish to close the connection
 
-  switch (download->status)
-  {
-    case STATUS_RESOLVING:
-    case STATUS_CONNECTING:
-    case STATUS_CONNECTED:
-      closeSocket(download->socket);
-      break;
-  }
+  releaseSockets(download);
 
   if (download->file != 0)
     bigClose(download->file);
@@ -927,6 +1128,8 @@ void downloadGIVReceived(int num, char *line)
   int             i, index, found = -1;
   struct download *download;
   struct gnet     *slot;
+  struct sources incoming;
+  struct wireHost peer;
 
   slot  = &ref->gnet.array[num];
   index = atoi(line + 4);
@@ -943,10 +1146,7 @@ void downloadGIVReceived(int num, char *line)
     {
       download = &ref->gnet.download[i];
 
-      if (download->flagPush &&
-          (download->status == STATUS_RESERVED ||
-           download->status == STATUS_PUSHSENT ||
-           download->status == STATUS_CONNECTING) &&
+      if (download->flagPush && download->status == STATUS_PUSHSENT &&
           memcmp(&servent, &download->serventid, sizeof(servent)) == 0 &&
           (found == -1 || download->index == index))
         found = i;
@@ -968,15 +1168,19 @@ void downloadGIVReceived(int num, char *line)
 
   download = &ref->gnet.download[found];
 
-  if (download->status == STATUS_CONNECTING)
-    closeSocket(download->socket);
-
-  if (download->queued)
+  memset(&incoming, 0, sizeof(incoming));
+  incoming.count = 1;
+  incoming.host[0].ip = slot->ip;
+  incoming.host[0].port = slot->port;
+  if (!chooseHosts(&incoming, &peer, 1))
   {
-    downloadFlipPosition(found);
-    ref->gnet.dl_trying++;
+    HTTPError(slot->socket, "503 Download limit reached");
+    closeConnection(num, "Download limit");
+    downloadCloseConnection(found, "Waiting for a slot", TRUE);
+    return;
   }
 
+  download->peer   = peer;
   download->status = STATUS_CONNECTED;
   download->socket = slot->socket;
   download->binary = BINARY_INIT;
@@ -1016,8 +1220,8 @@ void queuePoll(void)
       // Service this download
 
       downloadFlipPosition(i);
-      downloadStart(i);
       ref->gnet.dl_trying++;
+      downloadStart(i);
     }
   }
 }

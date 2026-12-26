@@ -318,6 +318,7 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
     strcpy(result->info, "-");
 
   search->results++;
+  downloadOffer(result);
 
   // Create the icons if necessary (i.e. we're viewing the start of
   // the window). Redraws aren't needed later as we can't be viewing

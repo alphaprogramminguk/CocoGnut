@@ -45,7 +45,14 @@
 
     <h2 id="downloads">Downloads</h2>
     <p>The top half of the Downloads window lists files that are being downloaded or have finished. The bottom half is the queue. Files are usually queued because the other computer was busy or could not be reached, and CocoGnut tries them again later. Press Menu over a download to start it at once, cancel it or restart it.</p>
-    <p>If the sender takes more than a minute to send 4KB, CocoGnut breaks the connection and keeps the partial file. An interrupted download carries on from where it stopped. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails is not moved to <code>Complete</code>. It stays in <code>Downloading</code> with <code>-bad</code> added to its name.</p>
+    <h3>Downloading from several people at once</h3>
+    <p>Choose one result as usual. If several people have the same file, CocoGnut can ask each of them for a different part. You see one download, and cancelling it stops all the parts.</p>
+    <p>CocoGnut looks for results with the same size and SHA-1 checksum, even if the names differ. A matching name alone isn't enough. It can only fetch parts from computers it can reach directly. If there's only one suitable source, or there's 64KB or less left to fetch, the download works as before.</p>
+    <p>For popular files, give the search a few seconds to find more copies before choosing Download. A new result won't interrupt a download already in progress, but it can help on the next attempt.</p>
+    <p>By default CocoGnut uses up to three sources per file. To use just one, choose Configure from the icon bar menu, set <code>MaxSourcesPerDownload=1</code>, save the file and restart CocoGnut. If the line is missing, add it in the Downloading section.</p>
+    <h3>Resuming and checking files</h3>
+    <p>CocoGnut writes the parts to disc in order. If you quit, any parts still waiting in memory will need downloading again. The next attempt starts at the end of the file on disc.</p>
+    <p>If a sender takes more than a minute to send 4KB, CocoGnut breaks that connection and keeps the partial file. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails is not moved to <code>Complete</code>. It stays in <code>Downloading</code> with <code>-bad</code> added to its name.</p>
     <p>If <code>Complete</code> already has a file of the same name, the new one gets a number, such as <code>Song-2/mp3</code>.</p>
     <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 
@@ -70,11 +77,14 @@
       <tr><th scope="row"><code>GnetUltrapeers</code></th><td>How many ultrapeers to connect to, up to 4.</td></tr>
       <tr><th scope="row"><code>DirectoryDownloading</code></th><td>Where unfinished downloads are kept.</td></tr>
       <tr><th scope="row"><code>DirectoryComplete</code></th><td>Where finished downloads go.</td></tr>
+      <tr><th scope="row"><code>MaxSourcesPerDownload</code></th><td>How many computers to use for one file, from 1 to 8. The default is 3.</td></tr>
+      <tr><th scope="row"><code>MaxDownloads</code></th><td>The total number of download connections, normally 32. A file using three sources takes three places. The maximum is 64.</td></tr>
+      <tr><th scope="row"><code>MaxSingleHost</code></th><td>How many download connections to allow to the same IP address across all files. The default is 1.</td></tr>
       <tr><th scope="row"><code>MaxUploads</code></th><td>The most uploads to allow at once.</td></tr>
       <tr><th scope="row"><code>MaxUploadsSingleHost</code></th><td>How many uploads one IP address can use at once. The default is two of the three slots. If you allow more than one upload, CocoGnut always leaves at least one slot for a different address.</td></tr>
       <tr><th scope="row"><code>DirUpload</code></th><td>A directory to share. Use one line for each.</td></tr>
     </table>
-    <p>Leave <code>Version</code> alone. <code>MaxSingleHost</code> has no effect.</p>
+    <p>Leave <code>Version</code> alone.</p>
 
     <h2 id="thanks">Thanks</h2>
     <p>These people helped with the original CocoGnut.</p>

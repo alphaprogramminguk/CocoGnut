@@ -380,9 +380,9 @@ void sendQuery(int num, int connection)
     statsIncrement(OUT, DESCRIPTOR_QUERY);
 }
 
-void sendPush(int num)
+char *sendPush(int num)
 {
-  // Sends a push request for a certain download
+  // Return the failure to the download, which may have direct alternatives.
 
   int               outConnection, ip, port;
   struct gnet_id    id = header();
@@ -396,9 +396,7 @@ void sendPush(int num)
   {
     // The other end would have to connect to us
 
-    transferCloseConnection(num, "Both are firewalled", FALSE,
-                            ICON_DOWNLOADS);
-    return;
+    return "Both are firewalled";
   }
 
   // Check that we know what connection to send this push down
@@ -412,8 +410,7 @@ void sendPush(int num)
   if (outConnection == -1)
   {
     debug(DEBUG_GNET, DEBUG_FAIL, "Push route lost on %d\n", num);
-    transferCloseConnection(num, "Push route lost", FALSE, ICON_DOWNLOADS);
-    return;
+    return "Push route lost";
   }
 
   debug(DEBUG_GNET, DEBUG_AUTOACTION,
@@ -426,13 +423,15 @@ void sendPush(int num)
   wireWriteIP(&w, ref->gnet.settings.ip);
   wireWrite16(&w, ref->gnet.port);
 
-  if (sendMessage(outConnection, &w))
-    statsIncrement(OUT, DESCRIPTOR_PUSH);
+  if (!sendMessage(outConnection, &w))
+    return "Cannot send push";
+  statsIncrement(OUT, DESCRIPTOR_PUSH);
 
   setDownloadStatusText(num, "Push sent");
 
   download->status = STATUS_PUSHSENT;
   timeoutSet(ICON_DOWNLOADS, num, TIMEOUT_TRANS_CONNECT);
+  return NULL;
 }
 
 #ifdef ENABLE_QRP
