@@ -77,7 +77,8 @@ void receivedPong(int num, struct wireReader *body)
   if (!wireReadPong(body, &pong))
     return;
 
-  addTry(pong.ip, pong.port, LEGACY);
+  if (ref->gnet.array[num].type == GNET_OUTGOING)
+    addTry(pong.ip, pong.port, LEGACY, ref->gnet.array[num].root);
 }
 
                         ///////////////////////////

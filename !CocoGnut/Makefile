@@ -9,8 +9,7 @@ objs =  o.bigfile o.charset o.namefont o.connection_lib o.download o.gnet_con_in
 	o.search o.setup o.stats o.bg_file o.gwebcache \
         o.filestore o.upload o.transfer o.upgrade o.queryqueue \
 	o.statesave o.timeout o.debug o.gnet_core o.security o.help \
-	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor \
-	o.donate
+	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor
 
 # Compile options:
 #linkopts	= -mlibscl Desk:^.o.Desk -o !RunImage
@@ -167,8 +166,5 @@ o.uhc:		c.uhc
 
 o.vendor:	c.vendor
 		gcc $(compileropts) $(warnopts) -c -o vendor.o c.vendor
-
-o.donate:	c.donate
-		gcc $(compileropts) $(warnopts) -c -o donate.o c.donate
 
 # Dynamic dependancies:

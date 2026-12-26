@@ -1,108 +1,88 @@
-<html>
+<!DOCTYPE html>
+<html lang="en-GB">
 <head>
-  <title>CocoGnut User Manual</title>
+  <title>CocoGnut 2.0.0 manual</title>
+  <style>
+    body { max-width: 44em; margin: auto; padding: 0 1em; line-height: 1.45; font-family: sans-serif; }
+    h1, h2, a { color: #861015; }
+    img { max-width: 100%; height: auto; }
+    th, td { text-align: left; vertical-align: top; padding: 0.3em; }
+    dt { font-weight: bold; }
+  </style>
 </head>
+<body>
+  <h1>CocoGnut 2.0.0 manual</h1>
+  <p>CocoGnut lets you search for files and share your own on the Gnutella network.</p>
+  <p><a href="#start">Quick start</a> |
+     <a href="#search">Searching</a> |
+     <a href="#downloads">Downloads</a> |
+     <a href="#sharing">Sharing</a> |
+     <a href="#window">The main window</a> |
+     <a href="#config">Configuration</a> |
+     <a href="#thanks">Thanks</a></p>
 
-<body bgcolor="#DDDDFF">
-  <center><p><img src="pics/cocognut.png" alt="CocoGnut - Peer-to-peer Filesharing for RISC OS"><p></p>
-  
-  <table width=99% cellspacing=5>
-  <tr>
-    <td valign=top>
-      <p><u>User Manual</u></p>
-      <p>
-      <a href="index.html">Intro/Copyright</a><br />
-      <a href="quickstart.html">Quick Start</a><br />
-      <a href="problems.html">Problems?</a><br />
-      <center><hr width=70%></center>
-      <a href="gnet.html">Gnutellanet</a><br />
-      <a href="download.html">Downloads</a><br />
-      <a href="search.html">Search</a><br />
-      <a href="monitor.html">Monitor</a><br />
-      <a href="stats.html">Statistics</a><br />
-      <a href="config.html">Configuration</a>
-      <center><hr width=70%></center>
-      <a href="gnutella.html">Gnutella Info</a><br />
-      <a href="thanks.html">'Thank You's</a><br />
-      <a href="gwebcache.html">GWebCache</a><br />
-      <a href="virwarn.html">Virus Warning</a><br />
-      </p>
-      
-      <center>
-      <p>
-      <a href="http://www.alpha-programming.co.uk/">
-      <img src="pics/alpha.gif" alt="" border=0></a>
-      </p>
-      </center>
-    </td>
-    
-    <td width=1 bgcolor="#000000">
-    </td>
-    
-    <td valign=top>
+    <h2 id="start">Quick start</h2>
+    <ol>
+      <li>You need RISC OS 3.50 or later, 10MB free memory and an internet connection. Check that <code>!System</code> has SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.</li>
+      <li>Double-click on <code>!CocoGnut</code>. The first time, it opens its configuration as a text file. The defaults suit most people, so just save it.</li>
+      <li>Double-click on <code>!CocoGnut</code> again. Its icon appears on the icon bar.</li>
+      <li>Click on the icon to open the main window. CocoGnut looks for other computers and connects to them, which can take a few minutes. The leaf at the bottom left stops flashing once there are enough connections.</li>
+      <li>Click on Search, type a few words next to New search and press Return.</li>
+      <li>Press Menu over a result you want, go to the Result submenu and choose Download.</li>
+    </ol>
+    <p>By default CocoGnut creates two directories next to <code>!CocoGnut</code>. Files start in <code>Downloading</code> and move to <code>Complete</code> when finished. If you choose other directories, create them first.</p>
 
-<!-- END OF HEADER -->
+    <h2 id="search">Searching</h2>
+    <p>Results usually start to arrive within a few seconds, but rarer files take longer. CocoGnut sends your search to each new connection it makes, so it can be worth leaving it running. You can select several results with Select and Adjust, as in a Filer window.</p>
+    <p><img src="pics/search.png" width="640" height="414" alt="Search for debian with six available files and a 4.7GB DVD image in grey"></p>
+    <p>These are example results with made-up addresses. For a first download, pick a small file and check that you have room for it.</p>
+    <p>The Info column tells you about the computer that has the file.</p>
+    <dl>
+      <dt>P</dt><dd>It is behind a firewall. CocoGnut has to ask it to connect to you, which only works if other computers can reach yours.</dd>
+      <dt>B</dt><dd>It is busy with other people's downloads, so you may have to wait.</dd>
+    </dl>
+    <p>Files shown in grey are too large for RISC OS and cannot be downloaded. An underscore in a name stands for a character that your fonts do not have.</p>
 
-      <a name="intro" />
-      <p><u>User Manual</u></p>
-      
-      <table><tr><td width=10></td><td>
+    <h2 id="downloads">Downloads</h2>
+    <p>The top half of the Downloads window lists files that are being downloaded or have finished. The bottom half is the queue. Files are usually queued because the other computer was busy or could not be reached, and CocoGnut tries them again later. Press Menu over a download to start it at once, cancel it or restart it.</p>
+    <p>If the sender takes more than a minute to send 4KB, CocoGnut breaks the connection and keeps the partial file. An interrupted download carries on from where it stopped. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails is not moved to <code>Complete</code>. It stays in <code>Downloading</code> with <code>-bad</code> added to its name.</p>
+    <p>If <code>Complete</code> already has a file of the same name, the new one gets a number, such as <code>Song-2/mp3</code>.</p>
+    <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 
-        <p>This is the user manual for <em>CocoGnut</em>. In order to be able to use CocoGnut as quickly as possible, we recommend you follow the <a href="quickstart.html">Quick Start</a> guide. For more details of CocoGnut's features, please refer to the links on the left of this page. Please note that the graphics may differ slightly to those of CocoGnut on your system.</p>
+    <h2 id="sharing">Sharing</h2>
+    <p>CocoGnut shares nothing until you tell it to. Add a <code>DirUpload</code> line to the configuration for each directory you want to share, up to 32 of them. Everything inside is shared, including any directories, so choose carefully.</p>
+    <p>Only share files that you have the right to pass on. Other people on the network can see your IP address.</p>
 
-        <p>These pages are available <a href="http://www.alpha-programming.co.uk/software/cocognut/manual/">online</a> and are
-        likely to be more up-to-date than your local copy.</p>
+    <h2 id="window">The main window</h2>
+    <dl>
+      <dt>Gnutellanet</dt><dd>The computers you are connected to. CocoGnut connects to a few well-connected ones, known as ultrapeers, and they pass your searches on. The default is three and the most it will use is four. CocoGnut looks for ultrapeers on different networks, so it may take a while to fill the list.</dd>
+      <dt>Uploads and Downloads</dt><dd>Files on their way out and in.</dd>
+      <dt>Search and Monitor</dt><dd>Your searches, and those other people are making. Some of the latter may be offensive. You can turn the monitor off in its window.</dd>
+      <dt>Statistics</dt><dd>Counts of network messages, which most people can ignore.</dd>
+    </dl>
+    <p>The icons at the bottom left show, in order, the state of your connections, whether a firewall is blocking connections to you, whether your shared files are ready, and the numbers of downloads and uploads.</p>
 
-	<p>If you have any queries, or want support, please e-mail <a href="mailto:marc@alpha-programming.co.uk">Marc Warne</a> directly or refer to the <a href="mailing.html">mailing list</a>.
+    <h2 id="config">Configuration</h2>
+    <p>Choose Configure from the icon bar menu to edit the settings. Each line is an option, an equals sign and a value. These are the ones you may want to change.</p>
+    <table>
+      <tr><th scope="row"><code>Port</code></th><td>The TCP port that others connect to, normally 6346. Forward it on your router if you can.</td></tr>
+      <tr><th scope="row"><code>AllowIncoming</code></th><td>Set to 0 to refuse all incoming connections.</td></tr>
+      <tr><th scope="row"><code>GnetUltrapeers</code></th><td>How many ultrapeers to connect to, up to 4.</td></tr>
+      <tr><th scope="row"><code>DirectoryDownloading</code></th><td>Where unfinished downloads are kept.</td></tr>
+      <tr><th scope="row"><code>DirectoryComplete</code></th><td>Where finished downloads go.</td></tr>
+      <tr><th scope="row"><code>MaxUploads</code></th><td>The most uploads to allow at once.</td></tr>
+      <tr><th scope="row"><code>MaxUploadsSingleHost</code></th><td>How many uploads one IP address can use at once. The default is two of the three slots. If you allow more than one upload, CocoGnut always leaves at least one slot for a different address.</td></tr>
+      <tr><th scope="row"><code>DirUpload</code></th><td>A directory to share. Use one line for each.</td></tr>
+    </table>
+    <p>Leave <code>Version</code> alone. <code>MaxSingleHost</code> has no effect.</p>
 
-      </td></tr></table>
+    <h2 id="thanks">Thanks</h2>
+    <p>These people helped with the original CocoGnut.</p>
+    <p>Gnutella documentation and support came from Clip2, the GCC developers, T. Klingberg, Raphael Manfredi, Peter Naulls, Philippe Verdy and Vinnie at Free Peers.</p>
+    <p>Dick Alstein, Simon P Bullen, Michael Curtis, Martin Ebourne, Justin Fletcher, Paul Johnson, Theo Markettos, David Pilling, Spriteman, Dominic Symes, David Watson and Chris Williams wrote programs used in its development, or sent reports.</p>
+    <p>Robin Holmes, Angelo Sotira, Clayton Rollins, Mike Amling, Stefaan Claes and Stefan Bellon helped with testing and much else.</p>
 
-      <a name="copyright" />
-      <p><u>License</u></p>
-      
-      <table><tr><td width=10></td><td>
-      
-        <p>Copyright &copy; 2003-2005, 2026 Marc Warne. CocoGnut is free software under the MIT licence:</p>
-
-        <p>Permission is hereby granted, free of charge, to any person obtaining a copy
-        of this software and associated documentation files (the "Software"), to deal
-        in the Software without restriction, including without limitation the rights
-        to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-        copies of the Software, and to permit persons to whom the Software is
-        furnished to do so, subject to the following conditions:</p>
-
-        <p>The above copyright notice and this permission notice shall be included in all
-        copies or substantial portions of the Software.</p>
-
-        <p>THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-        IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-        FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-        AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-        LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-        OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-        SOFTWARE.</p>
-
-        <p>Please share and download only what you have the right to. That is your responsibility, not that of the authors of CocoGnut.</p>
-
-        <p>CocoGnut uses <a href="http://www.riscos.info/desklib/">DeskLib</a>, <a href="http://www.riscos.info/">UnixLib</a>, <a href="http://www.reallysmall.co.uk/Pages/normal/software/database/sqlite/sqlite.html">SQLiteLib</a> and <a href="http://www.gzip.org/">zlib</a>. Thanks are given to the respective authors of these libraries. Their licences are in the file <a href="../Licences">Licences</a> inside !CocoGnut.</p>
-      
-      </td></tr></table>
-
-    </td>
-  </tr>
-  </table>
-
-<!-- START OF FOOTER -->
-
-  <hr />
-  <p align="right">
-    <i>
-      CocoGnut by <a href="mailto:marc@alpha-programming.co.uk">Marc Warne</a> of
-      <a href="http://www.alpha-programming.co.uk/">Alpha Programming</a><br />
-      <a href="http://www.alpha-programming.co.uk/software/cocognut/">
-      http://www.alpha-programming.co.uk/software/cocognut/</a>
-    </i>
-  </p>
-  
+  <p>CocoGnut is by Marc Warne of Alpha Programming. See <a href="../Licences">Licences</a> for the MIT licence and the terms for the libraries, including DeskLib.</p>
+  <p><a href="https://alpha-programming.co.uk/software/cocognut/">CocoGnut website</a></p>
 </body>
 </html>

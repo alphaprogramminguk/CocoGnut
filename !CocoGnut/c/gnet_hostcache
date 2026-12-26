@@ -22,12 +22,15 @@ void getTriesData(struct try **try, int **tries, int mode)
   }
 }
 
-static void appendTry(int ip, int port, int mode)
+static int appendTry(int ip, int port, int mode, int root)
 {
   int        *tries;
   struct try *try;
 
   getTriesData(&try, &tries, mode);
+
+  if (!cacheRoom(try, *tries, ip, port, root))
+    return FALSE;
 
   // If there is no more room, forget the oldest ones
 
@@ -40,9 +43,11 @@ static void appendTry(int ip, int port, int mode)
   getHostname(ip, try[*tries].iptext);
   try[*tries].ip    = ip;
   try[*tries].port  = port;
+  try[*tries].root  = root ? root : ip;
   try[*tries].tried = 0;
 
   (*tries)++;
+  return TRUE;
 }
 
 static void loadHostCache(char *filename, int mode)
@@ -50,7 +55,7 @@ static void loadHostCache(char *filename, int mode)
   // Load in the previously saved list of potential hosts, one IP:port on
   // each line. Older versions put another character before it
 
-  int  ip, port, start;
+  int  ip, port, start, length, root;
   char line[64];
   FILE *file;
 
@@ -66,8 +71,14 @@ static void loadHostCache(char *filename, int mode)
     start = (line[0] >= '0' && line[0] <= '9') ? 0 : 1;
     port  = 0;
 
-    if (wireParseAddress(line + start, &ip, &port) && port != 0)
-      appendTry(ip, port, mode);
+    length = wireParseAddress(line + start, &ip, &port);
+    if (length && port != 0)
+    {
+      // Old files contain just the endpoint, with no referral source.
+      if (sscanf(line + start + length, " via %d", &root) != 1)
+        root = ip;
+      appendTry(ip, port, mode, root);
+    }
   }
 
   fclose(file);
@@ -93,7 +104,10 @@ static struct try *findTry(int mode)
 
   for (i = *tries - 1; i >= 0; i--)
   {
-    if (try[i].tried == 0 || time - try[i].tried > DELAY_RETRYHOST)
+    if ((try[i].tried == 0 || time - try[i].tried > DELAY_RETRYHOST) &&
+        peerRoom(ref->gnet.array, ref->gnet.gnetarraysize,
+                 ref->gnet.settings.ultrapeers_aim, ref->gnet.settings.ultrapeers_try,
+                 try[i].ip, try[i].root, NULL))
       return &try[i];
   }
 
@@ -126,28 +140,16 @@ int getTry(struct try *out)
   return TRUE;
 }
 
-int addTry(int ip, int port, int mode)
+int addTry(int ip, int port, int mode, int root)
 {
   // Adds a host that somebody told us about. Returns FALSE if we already
   // have it, or it cannot be right
-
-  int        i, *tries;
-  struct try *try;
 
   if (!wirePublicAddress(ip, port) || port < LOWEST_PORT ||
       acceptableIP(ip, port) == -1)
     return FALSE;
 
-  getTriesData(&try, &tries, mode);
-
-  for (i = 0; i < *tries; i++)
-  {
-    if (try[i].ip == ip && try[i].port == port)
-      return FALSE;
-  }
-
-  appendTry(ip, port, mode);
-  return TRUE;
+  return appendTry(ip, port, mode, root);
 }
 
 void updateHostcacheStatusText(int mode)
@@ -225,7 +227,7 @@ void removeTry(int ip, int port)
   updateHostcacheStatusText(foundas);
 }
 
-int hostCacheData(const char data[], int mode)
+int hostCacheData(const char data[], int mode, int root)
 {
   // Inserts a list of IP:port,IP:port,... into the try struct. Returns the
   // number of new entries found
@@ -237,7 +239,7 @@ int hostCacheData(const char data[], int mode)
     data += strspn(data, " ,\t");
     port  = 6346;
 
-    if (wireParseAddress(data, &ip, &port) && addTry(ip, port, mode))
+    if (wireParseAddress(data, &ip, &port) && addTry(ip, port, mode, root))
       found++;
 
     data += strcspn(data, ",");
@@ -274,7 +276,10 @@ void saveTry(char *filename, int tries, struct try *try)
   {
     // Save the actual IP:port information
 
-    fprintf(file, "%s:%d\n", try[i].iptext, try[i].port);
+    fprintf(file, "%s:%d", try[i].iptext, try[i].port);
+    if (try[i].root != try[i].ip)
+      fprintf(file, " via %d", try[i].root);
+    fputc('\n', file);
   }
 
   if (fclose(file) == EOF)

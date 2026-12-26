@@ -220,7 +220,7 @@ void uploadGETReceived(int connection, char *data)
 
   // OK. It's passed our checks, so we'll allocate it some upload space!
 
-  num = newUpload(index);
+  num = newUpload(index, ref->gnet.array[connection].ip);
 
   if (num == -1)
   {
@@ -258,10 +258,14 @@ void uploadGETReceived(int connection, char *data)
         "(index = %d)\n", index);
 }
 
-int newUpload(int index)
+int newUpload(int index, int ip)
 {
   int           i, ulnum = -1, position;
   struct upload *upload;
+
+  if (!uploadRoom(ref->gnet.upload, ip, ref->gnet.settings.ul_max,
+                  ref->gnet.settings.ul_maxsingle))
+    return -1;
 
   // The Upload number is the number of the first free Upload
 
@@ -739,7 +743,7 @@ void uploadPushReceived(int ip, char iptext[], int port, int index)
 
   // Start a connection attempt
 
-  num = newUpload(index);
+  num = newUpload(index, ip);
 
   if (num == -1)
   {

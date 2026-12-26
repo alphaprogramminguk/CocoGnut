@@ -3,7 +3,7 @@ Iconsprites <CocoGnut$Dir>.!Sprites
 
 Set CocoGnut$Help <CocoGnut$Dir>.Manual.index/html
 Set CocoGnut$Version "2.0.0"
-Set CocoGnut$Web "http://www.alpha-programming.co.uk/software/cocognut/"
+Set CocoGnut$Web "https://alpha-programming.co.uk/software/cocognut/"
 Set CocoGnut$Title "CocoGnut"
 Set CocoGnut$Publisher "Alpha Programming"
 Set CocoGnut$Documentation "Peer-to-peer filesharing client running over the Gnutella network"

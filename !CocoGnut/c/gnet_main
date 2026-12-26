@@ -389,7 +389,10 @@ void decodeLine(int num, char line[])
     return;
   }
 
-  if (!allowIncoming())
+  if (!allowIncoming() ||
+      !peerRoom(ref->gnet.array, ref->gnet.gnetarraysize,
+                ref->gnet.settings.ultrapeers_aim, ref->gnet.settings.ultrapeers_try,
+                gnet->ip, gnet->root, gnet))
   {
     // We're full now
 

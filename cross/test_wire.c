@@ -10,6 +10,77 @@
 #include "netstream.h"
 #include "charset.h"
 
+/* Just the slot fields needed by the admission rules, without DeskLib. */
+enum { STATUS_RESOLVING = 3, STATUS_CONNECTING, STATUS_CONNECTED, STATUS_DYING };
+enum { GNET_INCOMING, GNET_OUTGOING, BINARY_YES = 2, MAX_UPLOADS = 32 };
+struct upload { int ip, status; };
+struct gnet { int ip, root, type, status, binary; };
+#include "../!CocoGnut/h/netpolicy"
+
+static void testPolicy(void)
+{
+  unsigned int bytes = 0;
+  struct upload uploads[MAX_UPLOADS] = {{0}};
+  struct gnet peers[2] = {{0}};
+  struct try hosts[8];
+  int a, neighbour, b, c, port = 0, i;
+
+  /* No renewal on a trickle. A full block renews even during a resume skip. */
+  for (i = 0; i < 4095; i++)
+    assert(!downloadProgress(&bytes, 1));
+  assert(downloadProgress(&bytes, 1) && bytes == 0);
+  assert(downloadProgress(&bytes, 8192) && !downloadProgress(&bytes, 1));
+
+  assert(wireParseAddress("9.8.7.1", &a, &port));
+  assert(wireParseAddress("9.8.7.254", &neighbour, &port));
+  assert(wireParseAddress("9.8.6.1", &b, &port));
+  assert(wireParseAddress("9.8.5.1", &c, &port));
+  assert(!uploadRoom(uploads, a, 0, 2) && uploadRoom(uploads, a, 1, 0));
+  uploads[0].ip = uploads[1].ip = a;
+  uploads[0].status = STATUS_CONNECTED;
+  assert(!uploadRoom(uploads, a, 1, 2) && !uploadRoom(uploads, a, 3, 0));
+  assert(!uploadRoom(uploads, a, 3, -1) && uploadRoom(uploads, a, 3, 2));
+  uploads[1].status = STATUS_CONNECTING;
+  assert(!uploadRoom(uploads, a, 3, 99) && uploadRoom(uploads, neighbour, 3, 2));
+  uploads[1].status = STATUS_DYING;
+  assert(uploadRoom(uploads, a, 3, 2));
+
+  peers[0].ip = peers[0].root = a;
+  peers[0].type = GNET_INCOMING;
+  peers[0].status = STATUS_CONNECTED;
+  assert(!peerRoom(peers, 2, 0, 0, a, a, peers));
+  assert(peerRoom(peers, 2, 1, 0, a, a, peers)); /* Incoming only */
+  assert(!peerRoom(peers, 2, 1, 1, a, a, peers));
+  assert(peerRoom(peers, 2, 2, 20, a, a, peers));
+  assert(peerRoom(peers, 2, 1, 20, a, a, NULL)); /* Incomplete inbound */
+  peers[0].binary = BINARY_YES;
+  peers[1].type = GNET_INCOMING;
+  assert(!peerRoom(peers, 2, 1, 0, b, b, peers + 1));
+  assert(!peerRoom(peers, 2, 3, 20, b, b, peers + 1));
+  assert(!peerRoom(peers, 2, 3, 20, neighbour, neighbour, NULL));
+  assert(peerRoom(peers, 2, 3, 20, b, b, NULL));
+  peers[0].type = GNET_OUTGOING;
+  peers[0].status = STATUS_CONNECTING;
+  peers[0].root = b;
+  assert(!peerRoom(peers, 2, 3, 20, c, b, NULL)); /* Sibling referral */
+  assert(!peerRoom(peers, 2, 3, 20, b, b, NULL)); /* Original source */
+  assert(peerRoom(peers, 2, 3, 20, c, c, NULL)); /* Independent cache entry */
+  assert(peerRoom(peers, 2, 3, 20, a, b, peers)); /* Own final handshake */
+
+  for (i = 0; i < 8; i++) {
+    hosts[i].ip = a;
+    ((unsigned char *)&hosts[i].ip)[3] = i + 1;
+    hosts[i].root = b;
+    assert(cacheRoom(hosts, i, hosts[i].ip, 6346, b));
+  }
+  assert(!cacheRoom(hosts, 1, a, 6347, c) && hosts[0].root == b);
+  assert(!cacheRoom(hosts, 8, neighbour, 6346, c));
+  assert(!cacheRoom(hosts, 8, c, 6346, b));
+  assert(cacheRoom(hosts, 8, c, 6346, 0));
+  assert(!cacheRoom(hosts, 8, a, 6347, 0));
+  assert(hosts[0].root == a && hosts[0].port == 6347);
+}
+
 static struct gnet_id id = {"0123456789abcde"};
 static int calls;
 
@@ -299,6 +370,7 @@ static void fuzz(int rounds)
 int main(int argc, char **argv)
 {
   srand(1);
+  testPolicy();
   testMessages();
   testToFont(); /* Before the alphabet is changed */
   testCharset();

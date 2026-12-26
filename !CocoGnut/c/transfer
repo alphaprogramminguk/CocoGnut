@@ -99,7 +99,8 @@ void transferConnectionPoll(int num, int type)
 
       if (type == ICON_DOWNLOADS)
       {
-        timeoutReset(type, num);
+        if (downloadProgress(&ref->gnet.download[num].bodyBytes, length))
+          timeoutReset(type, num);
         downloadDecodeBinary(num, buf, length);
 
         if (transferStatusNow(num, type) != STATUS_CONNECTED)

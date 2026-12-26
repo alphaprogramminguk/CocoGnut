@@ -208,25 +208,23 @@ void connectedSocket(int num)
     closeConnection(num, "No longer needed");
 }
 
-int newConnection(struct gnet_c *gnet, char priority)
+int newConnection(struct gnet_c *gnet, int type)
 {
   // Sorts out a new connection ID and reserves it
   //
-  // If priority is set, we can use one of the special two spaces reserved
-  // for these connections. This is normally for GWebCaches. If priority
-  // is set, we can search up to MAX_GNETS, otherwise it is MAX_GNETS -
-  // PRIORITY_GNETS
+  // Keep room for outgoing connections even if all incoming sockets are
+  // still reading their first line. Only web caches can use the last two.
 
   int number = -1, i, maxSearch;
 
-  if (priority)
+  if (type == GNET_GWEBCACHE)
     maxSearch = ref->gnet.gnetarraysize;
   else
     maxSearch = ref->gnet.gnetarraysize - PRIORITY_GNETS;
 
   // Get a new connection number
 
-  for (i = 0; i < maxSearch; i++)
+  for (i = type == GNET_INCOMING ? MAX_ULTRAPEERS : 0; i < maxSearch; i++)
   {
     if (gnet->array[i].status == STATUS_DOINGSODALL)
     {
@@ -511,14 +509,14 @@ static void gnetHeader(int num, const char *header, const char *data)
     // Host cache possibilities header. Insert data into icon.
 
     snprintf(text, sizeof(text), "Got %d hosts",
-             hostCacheData(data, LEGACY));
+             hostCacheData(data, LEGACY, slot->root));
     setStatusText(num, text);
   }
 
   else if (strcasecmp(header, "X-Try-Ultrapeers") == 0)
   {
     snprintf(text, sizeof(text), "Got %d Ultrapeers",
-             hostCacheData(data, ULTRAPEER));
+             hostCacheData(data, ULTRAPEER, slot->root));
     setStatusText(num, text);
   }
 
@@ -664,7 +662,7 @@ int incomingConnection(int socket)
     return -1;
   }
 
-  connection = newConnection(&ref->gnet, FALSE);
+  connection = newConnection(&ref->gnet, GNET_INCOMING);
 
   if (connection == -1)
   {
@@ -679,6 +677,7 @@ int incomingConnection(int socket)
   slot       = &ref->gnet.array[connection];
 
   slot->ip   = ip;
+  slot->root = ip;
   slot->port = port;
 
   getHostname(slot->ip, slot->iptext);
@@ -709,7 +708,7 @@ int newTry(void)
   struct try    try;
   struct gnet   *slot;
 
-  connection = newConnection(&ref->gnet, FALSE);
+  connection = newConnection(&ref->gnet, GNET_OUTGOING);
 
   if (connection == -1)
     return -1;
@@ -723,7 +722,7 @@ int newTry(void)
       slot->status = STATUS_DOINGSODALL;
       return -2;
     }
-  } while (acceptableIP(try.ip, try.port) != 0);
+  } while (acceptableIP(try.ip, try.port) == -1);
 
   strcpy(slot->iptext,     try.iptext);
   strcpy(slot->vendor,     "");
@@ -731,6 +730,7 @@ int newTry(void)
 
   slot->type = GNET_OUTGOING;
   slot->ip   = try.ip;
+  slot->root = try.root;
   slot->port = try.port;
 
   gnetDisplay(connection);

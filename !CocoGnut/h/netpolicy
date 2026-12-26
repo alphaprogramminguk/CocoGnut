@@ -1,0 +1,113 @@
+/* Network admission rules, also exercised by cross/test_wire.c. */
+
+struct try
+  {
+    char iptext[16];
+    int  ip;
+    int  port;
+    int  root;         /* Original host, inherited through peer referrals */
+    int  tried;        /* When we last tried it (0 for never) */
+  };
+
+/* Count body bytes before discarding a prefix we already have. */
+static inline int downloadProgress(unsigned int *bytes, unsigned int length)
+{
+  *bytes += length;
+  if (*bytes < 4096)
+    return 0;
+
+  *bytes = 0;
+  return 1;
+}
+
+static inline int uploadRoom(const struct upload *slots, int ip, int total,
+                             int single)
+{
+  int i, same = 0;
+
+  if (total <= 0)
+    return 0;
+  if (total > MAX_UPLOADS)
+    total = MAX_UPLOADS;
+  if (single >= total)
+    single = total - 1;
+  if (single <= 0)
+    single = 1;
+
+  /* Count both GET and push, including slots still waiting for headers. */
+  for (i = 0; i < MAX_UPLOADS; i++)
+    if (slots[i].ip == ip && (slots[i].status == STATUS_CONNECTING ||
+                              slots[i].status == STATUS_RESOLVING ||
+                              slots[i].status == STATUS_CONNECTED))
+      same++;
+
+  return same < single;
+}
+
+/* IPs are stored in wire order, including on little-endian machines. */
+static inline int sameSubnet(int a, int b)
+{
+  return memcmp(&a, &b, 3) == 0;
+}
+
+static inline int relatedPeers(int ip, int root, int other, int otherRoot)
+{
+  return sameSubnet(ip, other) || sameSubnet(root, otherRoot) ||
+         sameSubnet(ip, otherRoot) || sameSubnet(root, other);
+}
+
+static inline int peerRoom(const struct gnet *slots, int count, int aim,
+                           int tryMax, int ip, int root, const struct gnet *self)
+{
+  int i, incoming = self && self->type == GNET_INCOMING;
+
+  /* Reserve the only slot for dialling unless Choices disables it. */
+  if (incoming && (aim < 1 || (aim == 1 && tryMax != 0)))
+    return 0;
+
+  for (i = 0; i < count; i++)
+  {
+    const struct gnet *slot = &slots[i];
+    if (slot == self)
+      continue;
+
+    /* Reserve a family while dialling, but not for unsolicited handshakes. */
+    if (slot->type == GNET_OUTGOING &&
+        (slot->status == STATUS_CONNECTING || slot->status == STATUS_CONNECTED))
+    {
+      if (relatedPeers(ip, root, slot->ip, slot->root))
+        return 0;
+    }
+    else if (slot->type == GNET_INCOMING && slot->status == STATUS_CONNECTED &&
+             slot->binary == BINARY_YES &&
+             (incoming || relatedPeers(ip, root, slot->ip, slot->root)))
+      return 0;
+  }
+  return 1;
+}
+
+static inline int cacheRoom(struct try *hosts, int count, int ip, int port,
+                            int root)
+{
+  int i, subnet = 0, family = 0;
+
+  for (i = 0; i < count; i++)
+  {
+    if (hosts[i].ip == ip)
+    {
+      /* Configured caches (root zero) can independently confirm a peer's
+         referral, even if it gave the wrong port. Keep the retry time. */
+      if (!root)
+      {
+        hosts[i].root = ip;
+        hosts[i].port = port;
+      }
+      return 0;
+    }
+    if (sameSubnet(hosts[i].ip, ip))
+      subnet++;
+    if (root && sameSubnet(hosts[i].root, root))
+      family++;
+  }
+  return subnet < 8 && family < 8;
+}

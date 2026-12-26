@@ -7,7 +7,6 @@
 #include "gui_main.h"
 #include "gui_list.h"
 #include "gui_setup.h"
-#include "donate.h"
 #include "gnet_main.h"
 #include "gnet_hostcache.h"
 #include "download.h"

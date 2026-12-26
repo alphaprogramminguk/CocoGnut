@@ -3,7 +3,7 @@ extern void uploadView(void);
 extern int uploadGetRealIndex(const char *line);
 extern void uploadGETReceivedFromPush(int connection, char *data);
 extern void uploadGETReceived(int connection, char *data);
-extern int newUpload(int index);
+extern int newUpload(int index, int ip);
 extern void uploadCloseConnection(int num, char reason[]);
 extern void uploadRangeHeader(int num, const char *data);
 extern void uploadHeadersReceived(int num);

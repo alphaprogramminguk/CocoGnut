@@ -150,7 +150,7 @@ static void pollAsk(int time)
       continue;
 
     for (i = 0; i < hosts; i++)
-      added += addTry(host[i].ip, host[i].port, ULTRAPEER);
+      added += addTry(host[i].ip, host[i].port, ULTRAPEER, 0);
 
     debug(DEBUG_HOSTCACHE, DEBUG_AUTOACTION, "UDP host cache: Got %d " \
           "hosts, %d of them new\n", hosts, added);

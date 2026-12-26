@@ -854,6 +854,7 @@ void downloadHeadersReceived(int num)
     return;
   }
 
+  download->bodyBytes = 0;
   download->binary = BINARY_YES;
   timeoutReset(ICON_DOWNLOADS, num);
 }

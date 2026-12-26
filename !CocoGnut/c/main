@@ -24,7 +24,6 @@
 #include "database.h"
 #include "qrp.h"
 #include "hash.h"
-#include "donate.h"
 
 struct reference *ref;
 
@@ -147,10 +146,6 @@ void setup(icon_handle baricon)
     // Start connections if applicable
     checkMinimumConnections();
   #endif
-
-  #ifdef ENABLE_DONATE
-    donateCheckWindow();
-  #endif
 }
 
 void setupGnet()
@@ -259,11 +254,12 @@ void shutdown(void)
     filestoreClear();
   #endif
 
-  // Save downloads
-  saveDownloads();
-
-  // Save searches
-  saveSearches();
+  // First run and Choices errors can exit before saved state is loaded.
+  if (ref->gnet.settings.setup)
+  {
+    saveDownloads();
+    saveSearches();
+  }
 
   // Close connections
   closeAllTransfers();
@@ -271,8 +267,8 @@ void shutdown(void)
   closeListeningSocket();
   confirmSocketsClosed();
 
-  // Save HostCache file
-  saveTries();
+  if (ref->gnet.settings.setup)
+    saveTries();
 
   free(ref->gnet.array);
 

@@ -23,7 +23,6 @@
 #include "main.h"
 #include "gnet_core.h"
 #include "help.h"
-#include "donate.h"
 
 // This
 void redisplayGnets(void);
@@ -733,16 +732,7 @@ BOOL click(event_pollblock *event, void *passed)
         switch (iconh)
         {
           case 10: // Launch Alpha Programming URL
-            sendURL("http://www.alpha-programming.co.uk/software/cocognut/");
-            break;
-        }
-      }
-      else if (winh == ref->win.donate)
-      {
-        switch (iconh)
-        {
-          case 6: // OK in the donation window
-            donateOKPressed();
+            sendURL("https://alpha-programming.co.uk/software/cocognut/");
             break;
         }
       }
@@ -771,7 +761,7 @@ BOOL menu_choice(event_pollblock *event, void *passed)
     switch (event->data.selection[0])
     {
       case 1: // Help
-        sendURL("file:///<CocoGnut$Dir>/Manual/index.html");
+        E(OS_CLI("Filer_Run <CocoGnut$Help>"));
         break;
 
       case 2: // Configure
@@ -1749,7 +1739,7 @@ BOOL message_URLOpen(event_pollblock *event, void *ref)
 
   if (event->type == 19)
   {
-    sprintf(url, "URLOpen_http %s", &event->data.bytes[0]);
+    sprintf(url, "URLOpen_https %s", &event->data.bytes[0]);
 
     Wimp_StartTask(url);
   }

@@ -1,7 +1,5 @@
 // Setting up arrays etc.
 
-#include <time.h>
-
 #include "cocognut.h"
 #include "setup.h"
 
@@ -202,17 +200,32 @@ void choicesInput(FILE *file, char *search, char *output)
   }
 }
 
+#define DEFAULT_DOWNLOADING "<CocoGnut$Dir>.^.Downloading"
+#define DEFAULT_COMPLETE    "<CocoGnut$Dir>.^.Complete"
+
+static int downloadDirectory(const char *path, const char *defaultPath)
+{
+  filing_objtype type;
+
+  if (Filing_ReadCatalogue(path, &type, NULL, NULL, NULL, NULL, NULL))
+    return FALSE;
+
+  if (type == filing_NOTFOUND && strcmp(path, defaultPath) == 0)
+    return SWI(5, 0, SWI_OS_File | XOS_Bit, 8, path, 0, 0, 0) == NULL;
+
+  return type == filing_DIRECTORY || type == filing_IMAGEFILE;
+}
+
 void setupReadConfig(void)
 {
   // (Re)reads the present configuration
 
   char input[256];
-  int  version, rewriteChoices = FALSE, returnval;
+  int  version, rewriteChoices = FALSE;
   #ifdef ENABLE_FILESTORE
     int  uploads = 0;
   #endif
   FILE *file, *fileNew;
-  struct tm timeStruct;
 
   // Check Choices$Path is valid
 
@@ -238,6 +251,10 @@ void setupReadConfig(void)
     E(SWI(4, 0, SWI_OS_FSControl, 26, "<CocoGnut$Dir>.Resources.Defaults",
             "<Choices$Write>.CocoGnut.Choices", 2));
 
+    // Allow the user to choose other paths if the defaults are unavailable.
+    downloadDirectory(DEFAULT_DOWNLOADING, DEFAULT_DOWNLOADING);
+    downloadDirectory(DEFAULT_COMPLETE, DEFAULT_COMPLETE);
+
     errorReport(0, "Welcome to CocoGnut. In order to set up CocoGnut "\
                  "for use, please check the current configuration, " \
                  "save it and reload !CocoGnut.");
@@ -261,22 +278,15 @@ void setupReadConfig(void)
   {
     case 100:
     case 101:
-      rewriteChoices = TRUE;
-      errorReport(0, "This version supports uploading, so please " \
-                   "ensure that you upgrade your configuration file " \
-                   "to cater for this.");
-      sendURL("file:///<CocoGnut$Dir>/Manual/upgrading/101.html");
-
     case 110:
     case 111:
     case 112:
     case 113:
     case 114:
       rewriteChoices = TRUE;
-      errorReport(0, "This version supports Ultrapeers. Some " \
-                  "configuration settings have been changed. Please " \
-                  "read the manual page that should open now.");
-      sendURL("file:///<CocoGnut$Dir>/Manual/upgrading/114.html");
+      errorReport(0, "Some settings have changed. Please check your " \
+                  "Choices against the configuration section of the manual.");
+      E(OS_CLI("Filer_Run <CocoGnut$Help>"));
       break;
 
     case 120:
@@ -338,20 +348,10 @@ void setupReadConfig(void)
 
             fputs(input, fileNew);
             fprintf(fileNew, "GnetUltrapeers=%d\nGnetTryMax=%d\n" \
-                    "\n| GUI\n\nWindowLogo=1\nDonate=%d %d %d %d %d %d %d\n",
-                    DEFAULT_ULTRAPEERS, DEFAULT_TRYMAX, DONATE_UNSET,
-                    DONATE_UNSET, DONATE_UNSET, DONATE_UNSET,
-                    DONATE_UNSET, DONATE_UNSET, DONATE_UNSET);
+                    "\n| GUI\n\nWindowLogo=1\n",
+                    DEFAULT_ULTRAPEERS, DEFAULT_TRYMAX);
           }
-          else if (strncmp(input, "WindowLogo=1", 12) == 00 &&
-                   version <= 121)
-          {
-            fputs(input, fileNew);
-            fprintf(fileNew, "Donate=%d %d %d %d %d %d %d\n",
-              DONATE_UNSET, DONATE_UNSET, DONATE_UNSET, DONATE_UNSET,
-              DONATE_UNSET, DONATE_UNSET, DONATE_UNSET);
-          }
-          else
+          else if (strncmp(input, "Donate=", 7) != 0)
           {
             // Just copy the line across
 
@@ -498,47 +498,11 @@ void setupReadConfig(void)
 
   ref->gnet.config.windowLogo = ref->gnet.settings.windowLogo = atoi(input);
 
-  // Donated
-
-  choicesInput(file, "Donate", input);
-
-  if (atoi(input) < -2)
-  {
-    choicesError("Donate value cannot be less than -2");
-  }
-
-  // ref->gnet.config.donate = ref->gnet.settings.donate = atoi(input);
-
-  returnval = sscanf(input, "%d %d %d %d %d %d %d", &timeStruct.tm_sec,
-    &timeStruct.tm_min, &timeStruct.tm_hour, &timeStruct.tm_mday,
-    &timeStruct.tm_mon, &timeStruct.tm_year, &timeStruct.tm_isdst);
-
-  if (returnval == 1)
-  {
-    // Unset or already values
-
-    ref->gnet.config.donate = ref->gnet.settings.donate = timeStruct.tm_sec;
-  }
-  else if ((returnval != 7) ||
-      (timeStruct.tm_sec   == 0 && timeStruct.tm_min  == 0 &&
-       timeStruct.tm_hour  == 0 && timeStruct.tm_mday == 0 &&
-       timeStruct.tm_mon   == 0 && timeStruct.tm_year == 0 &&
-       timeStruct.tm_isdst == 0))
-  {
-    ref->gnet.config.donate = ref->gnet.settings.donate = DONATE_UNSET;
-  }
-  else
-  {
-    ref->gnet.config.donate = ref->gnet.settings.donate =
-      mktime(&timeStruct);
-  }
-
   // Downloading directory
 
   choicesInput(file, "DirectoryDownloading", input);
 
-  if (Filing_GetObjType(input) == filing_NOTFOUND ||
-      Filing_GetObjType(input) == filing_FILE)
+  if (!downloadDirectory(input, DEFAULT_DOWNLOADING))
   {
     choicesError("The directory set for incomplete, downloaded files " \
                  "(DirectoryDownloading) is not presently set to a valid " \
@@ -561,8 +525,7 @@ void setupReadConfig(void)
 
   choicesInput(file, "DirectoryComplete", input);
 
-  if (Filing_GetObjType(input) == filing_NOTFOUND ||
-      Filing_GetObjType(input) == filing_FILE)
+  if (!downloadDirectory(input, DEFAULT_COMPLETE))
   {
     choicesError("The directory set for complete, downloaded files " \
                  "(DirectoryComplete) is not presently set to a valid " \

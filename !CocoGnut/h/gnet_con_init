@@ -4,7 +4,7 @@ extern void gnetHandshakeSuccessful(int num);
 extern void sendOK(int num);
 extern void getOurIPAddressFromSocket(int socket);
 extern void connectedSocket(int num);
-extern int newConnection(struct gnet_c *gnet, char priority);
+extern int newConnection(struct gnet_c *gnet, int type);
 extern void cazEgg(int num);
 extern void notImplemented(int num);
 extern void HTTPError(int socket, char text[]);

@@ -194,12 +194,6 @@ void setupWindows(void)
 
   Pane2_AddMain(ref->win.main);
 
-  #ifdef ENABLE_DONATE
-    // Load the donation window
-
-    ref->win.donate = Window_Create("donation", 20);
-  #endif
-
   #ifdef ENABLE_RESIZE
     Event_Claim(event_OPEN, ref->win.main, event_ANY,
                 pollOpenWindow, ref);

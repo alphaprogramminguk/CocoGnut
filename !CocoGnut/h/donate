@@ -1,3 +1,0 @@
-extern void donateCheckWindow(void);
-extern void donateRewriteChoices(void);
-extern void donateOKPressed(void);

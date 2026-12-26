@@ -1,8 +1,8 @@
 | CocoGnut choices
 
-Version=121
+Version=122
 
-| NB: MaxSingleHost and MaxUploadsSingleHost do not yet work
+| NB: MaxSingleHost is not yet used
 
 Port=6346
 
@@ -22,7 +22,6 @@ GnetTryMax=20
 | GUI
 
 WindowLogo=1
-Donate=0
 
 | Downloading
 

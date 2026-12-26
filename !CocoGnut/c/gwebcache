@@ -117,7 +117,7 @@ int gwebHTTPConnect(const char *address)
 
   // Initialise connection variables
 
-  connection = newConnection(&ref->gnet, TRUE);
+  connection = newConnection(&ref->gnet, GNET_GWEBCACHE);
 
   if (connection == -1)
   {
@@ -168,6 +168,6 @@ void gwebNewData(int num, const char *line)
   if (strncasecmp(line, "H|", 2) == 0)
     line += 2;
 
-  if (wireParseAddress(line, &ip, &port) && addTry(ip, port, ULTRAPEER))
+  if (wireParseAddress(line, &ip, &port) && addTry(ip, port, ULTRAPEER, 0))
     updateHostcacheStatusText(ULTRAPEER);
 }

@@ -9,7 +9,6 @@
 #define ENABLE_QRP
 #define ENABLE_VENDOR
 #define ENABLE_PRO
-#define ENABLE_DONATE
 
 // Filestore searching method:
 //   1 is the old strstr method
@@ -305,6 +304,7 @@ struct gnet
     char     close_now[65];  // If not "", close with this as the reason as
                              // soon as nothing is using the connection
     int      peerType;       // Whether this is an Ultrapeer etc.
+    int      root;           // Original source of this host
 
     // Capabilities
 
@@ -380,16 +380,6 @@ struct gwebcache
     int      asked;          // When we last asked it (0 for never)
   };
 
-// A possible available IP/port
-
-struct try
-  {
-    char iptext[16];
-    int  ip;
-    int  port;
-    int  tried;        // When we last tried it (0 for never)
-  };
-
 // Descriptor types
 
 #define DESCRIPTOR_PING      0x00
@@ -454,7 +444,6 @@ struct windows
     window_handle upqueue;
     window_handle upqueue_title;
     window_handle splash;
-    window_handle donate;
     dialog2_block *info;
     sprite_area   templateSprites;
   };
@@ -507,10 +496,6 @@ struct monitor
 #define MONITOR_ENTRIES   14
 #define MONITOR_INDIRSIZE 100
 
-#define DONATE_UNSET      0
-#define DONATE_QUIET      -1
-#define DONATE_ALREADY    -2
-
 // Configuration and local variables
 
 struct config
@@ -530,7 +515,6 @@ struct config
     // GUI
 
     int    windowLogo;               // 1 if we want to display the logo
-    time_t donate;                   // The donate status
 
     // Sharing
 
@@ -583,7 +567,6 @@ struct settings
     // GUI
 
     int    windowLogo;               // 1 if we want to display the logo
-    time_t donate;                   // The donate status
 
     // 'Settings' struct only:
 
@@ -707,6 +690,7 @@ struct download
     char   part;              // PART_... below
     unsigned int received;    // Number of bytes that are on the disc
     unsigned int skip;        // Number of bytes to ignore, as we have them
+    unsigned int bodyBytes;   // Since we last extended the data timeout
     unsigned int checked;     // Number of bytes compared with the hash
     unsigned int size;        // Size of the whole file
     int    status;            // Status, eg. Connected, Downloading etc.
@@ -779,6 +763,8 @@ struct upload
 
     int    timeout;           // Time until we clear this connection
    };
+
+#include "netpolicy.h"
 
 // Filebase information (all shared files)
 
