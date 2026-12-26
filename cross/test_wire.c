@@ -105,9 +105,10 @@ static void decodeAll(const void *message, int length)
   { struct wireReader c = r;
     if (wireReadHits(&c, &hits))
       for (i = 0; i < hits.count; i++) {
-        /* wireReadHits promises that these are all there */
-        assert(wireReadHit(&hits.results, &hit));
-        calls += strlen(hit.name) + strlen(hit.info) + strlen(hit.sha1);
+        /* Framing is guaranteed; individual identities may be invalid. */
+        if (wireReadHit(&hits.results, &hit))
+          calls += strlen(hit.name) + strlen(hit.info) + strlen(hit.sha1);
+        assert(!hits.results.bad);
       } }
 }
 
@@ -127,12 +128,61 @@ static int makeHits(unsigned char *buf, int size)
   wireWriteBytes(&w, ggep, sizeof(ggep));
   wireWrite32(&w, 9); wireWrite32(&w, -1); wireWriteString(&w, "c");
   /* 5 GB, as COBS encodes it */
-  wireWriteString(&w, "urn:sha1:PLSTHIPQGSSZTS5FJUPAKUZWUGYQYP'B\x1C"
-                      "\xC3\xC2LF\x46\x01\x01\x01\x03\x40\x01");
+  wireWriteString(&w, "\xC3\xC2LF\x46\x01\x01\x01\x03\x40\x01");
   wireWriteBytes(&w, "GTKG", 4); wireWrite8(&w, 2);
   wireWrite8(&w, 1 | 4); wireWrite8(&w, 1);
   wireWriteBytes(&w, &id, 16);
   return wireFinish(&w);
+}
+
+static int readOne(const char *ext, struct wireHit *hit)
+{
+  char buf[512];
+  struct wireWriter w;
+  struct wireReader r;
+  wireWriterInit(&w, buf, sizeof(buf));
+  wireWrite32(&w, 1);
+  wireWrite32(&w, -1);
+  wireWriteString(&w, "file");
+  wireWriteString(&w, ext);
+  assert(!w.bad);
+  wireReaderInit(&r, buf, w.length);
+  return wireReadHit(&r, hit);
+}
+
+#define SHA "AEBAGBAFAYDQQCIKBMGA2DQPCAIREEYU"
+#define TREE SHA "CULBOGA"
+#define RAW20 "\1\2\3\4\5\6\7\10\11\12\13\14\15\16\17\20\21\22\23\24"
+#define RAW24 RAW20 "\25\26\27\30"
+#define BP "urn:bitprint:" SHA "." TREE
+#define TT "TT\x58" RAW24
+#define H "H\x6D\2" RAW20 RAW24
+
+static void testIdentity(void)
+{
+  struct wireHit hit;
+  char root[40];
+
+  assert(readOne("URN:sha1:" SHA "\x1C" BP, &hit));
+  assert(hit.root.present == 1 && !memcmp(hit.root.bytes, RAW24, 24));
+  wireRootText(&hit.root, root);
+  assert(!strcmp(root, TREE));
+  assert(readOne("\xC3\x02" TT "\x81" H "\x1Curn:sha1:" SHA, &hit));
+  assert(!strcmp(hit.sha1, SHA) && !memcmp(hit.root.bytes, RAW24, 24));
+  assert(readOne("urn:sha1:" SHA "\x1C\xC3\x82" TT, &hit));
+  assert(hit.root.present == 1 && !memcmp(hit.root.bytes, RAW24, 24));
+  assert(readOne("\xC3\x81" H, &hit) && hit.root.present);
+  assert(readOne("urn:tree:tiger:" TREE "\x1Curn:sha1:" SHA, &hit));
+  assert(!readOne("urn:sha1:PLSTHIPQGSSZTS5FJUPAKUZWUGYQYP'B", &hit));
+  assert(!readOne(BP "\x1Curn:sha1:PLSTHIPQGSSZTS5FJUPAKUZWUGYQYPFB", &hit));
+  assert(!readOne("\xC3\x01" H "\x82TT\x58" RAW20 "abcd", &hit));
+  assert(!readOne("\xC3\x02" TT "\x82TT\x58" RAW20 "abcd", &hit));
+  assert(!readOne("\xC3\x01" H "\x81H\x55\1abcdefghijklmnopqrst", &hit));
+  assert(!readOne(BP "\x1C\xC3\x81H\x55\2" RAW20, &hit));
+  assert(!readOne("urn:bitprint:" SHA "." SHA "CULBOGB", &hit));
+  assert(!readOne("urn:bitprint:" SHA, &hit));
+  assert(!readOne("\xC3\x82LF\x48" "1234567\x80", &hit));
+  assert(readOne("", &hit) && !hit.root.present && !hit.sha1[0]);
 }
 
 static void testMessages(void)
@@ -154,7 +204,7 @@ static void testMessages(void)
   assert(!strcmp(hit.info, "128 kbps") && !strcmp(hit.sha1, "PLSTHIPQGSSZTS5FJUPAKUZWUGYQYPFB"));
   /* A GGEP hash containing the HUGE separator */
   assert(wireReadHit(&hits.results, &hit) && strlen(hit.sha1) == 32);
-  /* A hash trying to get into the SQL */
+  /* Large file, no identity */
   assert(wireReadHit(&hits.results, &hit) && hit.sha1[0] == 0);
   assert(hit.size == 5LL << 30);
   /* Cut short anywhere, this must be refused or at least harmless */
@@ -371,6 +421,7 @@ int main(int argc, char **argv)
 {
   srand(1);
   testPolicy();
+  testIdentity();
   testMessages();
   testToFont(); /* Before the alphabet is changed */
   testCharset();

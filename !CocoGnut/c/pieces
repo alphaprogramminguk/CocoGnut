@@ -1,0 +1,262 @@
+// One optional THEX preflight on the admitted peer, then an ordered verifier.
+#include <stdlib.h>
+#include <string.h>
+#include "pieces.h"
+#include "ranges.h"
+#include "bigfile.h"
+#include "connection_lib.h"
+#include "tth.h"
+#include "thex.h"
+
+struct pieces
+{
+  struct wireHost host;
+  int socket, dime;
+  enum { CONNECT, REPLY, HEADERS, BODY } phase;
+  unsigned int deadline, length, used;
+  unsigned char *body;
+  struct thex *tree;
+  struct tth context;
+  unsigned int size, index, verified, position, original;
+  int contributor, mixed;
+};
+
+static int allocated;
+
+static unsigned int smaller(unsigned int a, unsigned long long b)
+{
+  return a < b ? a : (unsigned int)b;
+}
+
+void piecesFree(struct pieces *p)
+{
+  if (!p)
+    return;
+  if (p->socket >= 0)
+    closeSocket(p->socket);
+  free(p->body);
+  free(p->tree);
+  free(p);
+  allocated--;
+}
+
+struct pieces *piecesStart(struct wireHost host, unsigned int now)
+{
+  struct pieces *p;
+  // Four 112 KiB bodies at most, replaced by at most 48 KiB each.
+  if (allocated >= 4 || !wirePublicAddress(host.ip, host.port))
+    return NULL;
+  p = calloc(1, sizeof(*p));
+  if (!p)
+    return NULL;
+  allocated++;
+  p->host = host;
+  p->deadline = now + 1500; // 15 seconds overall, even if headers trickle in
+  p->socket = socketConnectToAddr(host.ip, host.port);
+  if (p->socket < 0)
+  {
+    piecesFree(p);
+    return NULL;
+  }
+  return p;
+}
+
+// Never follow an advertised URL. Only remember a hint for our exact SHA-1.
+int piecesHeader(const char *name, const char *value, const char *hash,
+                 struct sources *sources)
+{
+  struct tthRoot hint = {0};
+  char identity[WIRE_SHA1] = "";
+  const char *prefix = "/uri-res/N2X?urn:sha1:";
+  int advert = !strcasecmp(name, "X-Thex-URI");
+  if (!advert)
+  {
+    if (strcasecmp(name, "Content-URN") && strcasecmp(name, "X-Gnutella-Content-URN"))
+      return 1;
+    if (wireMergeUrn(identity, &hint, value, strlen(value)) != 1 || strcmp(identity, hash))
+      return 0;
+    if (!hint.present)
+      return 1;
+  }
+  else
+  {
+    if (strncasecmp(value, prefix, strlen(prefix)))
+      return 1;
+    value += strlen(prefix);
+    if (strlen(value) != 72 || strncasecmp(value, hash, 32) ||
+        value[32] != ';' || !wireCopyRoot(&hint, value + 33, 39))
+      return 1;
+  }
+  return !sources || sourceMatchRoot(sources, &hint);
+}
+
+static int fetchHeader(struct pieces *p, char *line)
+{
+  char *colon = strchr(line, ':'), *v, *end;
+  if (!colon || colon == line || strspn(line,
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~") !=
+      (size_t)(colon - line))
+    return 0;
+  *colon++ = 0;
+  v = colon + strspn(colon, " \t");
+  end = v + strlen(v);
+  while (end > v && (end[-1] == ' ' || end[-1] == '\t'))
+    *--end = 0;
+  if (!strcasecmp(line, "Content-Length"))
+  {
+    if (p->length)
+      return 0;
+    while (*v >= '0' && *v <= '9')
+    {
+      p->length = p->length * 10 + (*v++ - '0');
+      if (p->length > THEX_MAX)
+        return 0;
+    }
+    return p->length && !*v;
+  }
+  if (!strcasecmp(line, "Content-Type"))
+    return !p->dime++ && !strcasecmp(v, "application/dime");
+  if (!strcasecmp(line, "Content-Encoding"))
+    return !strcasecmp(v, "identity");
+  return strcasecmp(line, "Transfer-Encoding") && strcasecmp(line, "Content-Range");
+}
+
+enum pieceResult piecesFetch(struct pieces *p, unsigned int now, const char *version,
+                             const char *hash, unsigned int size, const struct tthRoot *root)
+{
+  char buf[1024];
+  const unsigned char *ip = (const unsigned char *)&p->host.ip;
+  struct wireWriter w;
+  int state, n;
+  if ((int)(now - p->deadline) >= 0)
+    return PIECE_UNAVAILABLE;
+  if (p->phase == CONNECT)
+  {
+    state = socketCheckState(p->socket);
+    if (state != 4)
+      return state == 1 || state == 2 ? PIECE_MORE : PIECE_UNAVAILABLE;
+    wireWriterInit(&w, buf, sizeof(buf));
+    wirePrintf(&w, "GET /uri-res/N2X?urn:sha1:%s HTTP/1.0\r\n"
+               "Host: %d.%d.%d.%d:%d\r\nConnection: close\r\n"
+               "Accept: application/dime\r\nAccept-Encoding: identity\r\n"
+               "User-Agent: CocoGnut %s\r\n\r\n",
+               hash, ip[0], ip[1], ip[2], ip[3], p->host.port, version);
+    p->phase = REPLY;
+    return !w.bad && socketSendData(p->socket, buf, w.length) == w.length ?
+           PIECE_MORE : PIECE_UNAVAILABLE;
+  }
+  if (p->phase == BODY)
+  {
+    n = socketReadData(p->socket, p->body + p->used, smaller(8192, p->length - p->used));
+    if (n <= 0)
+      return !n && !socketClosed(p->socket) ? PIECE_MORE : PIECE_UNAVAILABLE;
+    p->used += n;
+    if (p->used < p->length)
+      return PIECE_MORE;
+    closeSocket(p->socket);
+    p->socket = -1;
+    p->tree = thexParse(p->body, p->length, size, root->bytes);
+    free(p->body);
+    p->body = NULL;
+    p->size = size;
+    tthInit(&p->context);
+    return p->tree && p->tree->count > 1 ? PIECE_OK : PIECE_UNAVAILABLE;
+  }
+  if (socketReadLine(p->socket, buf, sizeof(buf), 1, &state, &n))
+    return PIECE_UNAVAILABLE;
+  if (!state)
+    return !n && !socketClosed(p->socket) ? PIECE_MORE : PIECE_UNAVAILABLE;
+  if (n < 1 || strlen(buf) != (size_t)n - 1)
+    return PIECE_UNAVAILABLE;
+  if (n > 1 && buf[n - 2] == '\r')
+    buf[n - 2] = 0;
+  if (strchr(buf, '\r'))
+    return PIECE_UNAVAILABLE;
+  if (p->phase == REPLY)
+  {
+    if ((strncmp(buf, "HTTP/1.0 200", 12) && strncmp(buf, "HTTP/1.1 200", 12)) ||
+        (buf[12] && buf[12] != ' '))
+      return PIECE_UNAVAILABLE;
+    p->phase = HEADERS;
+  }
+  else if (*buf)
+    return fetchHeader(p, buf) ? PIECE_MORE : PIECE_UNAVAILABLE;
+  else
+  {
+    if (!p->dime || !p->length || !(p->body = malloc(p->length)))
+      return PIECE_UNAVAILABLE;
+    p->phase = BODY;
+  }
+  return PIECE_MORE;
+}
+
+static int verify(struct pieces *p, const unsigned char *data, unsigned int length, int ip)
+{
+  unsigned char digest[24];
+  while (length)
+  {
+    unsigned int end = p->verified + smaller(p->size - p->verified, p->tree->span);
+    unsigned int n = smaller(length, end - p->position);
+    if (p->position == p->verified)
+    {
+      p->contributor = ip;
+      p->mixed = 0;
+    }
+    else if (ip != p->contributor)
+      p->mixed = 1;
+    tthUpdate(&p->context, data, n);
+    p->position += n;
+    length -= n;
+    data += n;
+    if (p->position == end)
+    {
+      tthFinal(&p->context, digest);
+      tthInit(&p->context);
+      if (memcmp(digest, p->tree->hashes[p->index], sizeof(digest)))
+        return 0;
+      p->index++;
+      p->verified = end;
+      p->mixed = 0;
+    }
+  }
+  return 1;
+}
+
+int piecesCulprit(const struct pieces *p)
+{
+  return p->mixed ? 0 : p->contributor;
+}
+
+enum pieceResult piecesResume(struct pieces *p, int file, unsigned int received)
+{
+  static unsigned char buf[16384];
+  int n = smaller(sizeof(buf), received - p->position);
+  p->original = received;
+  if (n && bigRead(file, buf, n, p->position) != n)
+    return PIECE_IO;
+  if (!verify(p, buf, n, 0))
+    return PIECE_BAD;
+  return p->position < received ? PIECE_MORE : PIECE_OK;
+}
+
+enum pieceResult piecesWrite(struct pieces *p, int file, unsigned int *received,
+                             const void *data, unsigned int length, int ip)
+{
+  unsigned int keep;
+  if (p && (p->position != *received || length > p->size - p->position))
+    return PIECE_IO;
+  if (!bigWrite(file, data, length, *received))
+    return PIECE_IO;
+  if (p && !verify(p, data, length, ip))
+  {
+    // Never shorten the file we found, even if it ends inside a bad piece.
+    keep = p->verified > p->original ? p->verified : p->original;
+    if (!bigTruncate(file, keep))
+      return PIECE_IO;
+    *received = keep;
+    p->position = p->verified;
+    return PIECE_BAD;
+  }
+  *received += length;
+  return PIECE_OK;
+}

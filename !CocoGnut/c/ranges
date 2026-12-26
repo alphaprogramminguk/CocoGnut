@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ranges.h"
-#include "bigfile.h"
+#include "pieces.h"
 #include "connection_lib.h"
 
 int sourceLimit(const char *text)
@@ -12,6 +12,33 @@ int sourceLimit(const char *text)
   // The supported values are all single decimal digits.
   return text[0] >= '1' && text[0] <= '0' + MAX_SOURCES &&
          (!text[1] || !strcmp(text + 1, "\r")) ? text[0] - '0' : 3;
+}
+
+void sourceDropHint(struct sources *s)
+{
+  if (s->root.present == 1)
+  {
+    s->root.present = 0;
+    s->ignoreHints = 1;
+    s->excluded = 0; // A peer may have disagreed with a bogus tree.
+  }
+}
+
+int sourceMatchRoot(struct sources *s, const struct tthRoot *offer)
+{
+  if (offer->present == 2 && s->root.present != 2)
+    return 0; // A stronger explicit request needs its own final check.
+  if (!offer->present || s->ignoreHints)
+    return 1;
+  if (!s->root.present)
+    s->root = *offer;
+  else if (memcmp(s->root.bytes, offer->bytes, sizeof(s->root.bytes)))
+  {
+    if (s->root.present == 2)
+      return 0;
+    sourceDropHint(s);
+  }
+  return 1;
 }
 
 void sourceAdd(struct sources *s, int ip, int port, int busy)
@@ -53,6 +80,10 @@ int sourceSelect(const struct sources *s, const int *used, int count,
   for (i = 0; i < s->count && n < limit && count + n < total; i++)
   {
     index = (s->next + i) % s->count;
+    for (j = 0; j < s->excluded && s->host[index].ip != s->bad[j]; j++)
+      ;
+    if (j < s->excluded)
+      continue;
     same = 0;
     for (j = 0; j < count; j++)
       if (used[j] == s->host[index].ip)
@@ -75,6 +106,7 @@ void sourceAdvance(struct sources *s, const struct wireHost *hosts, int count)
 struct chunk
 {
   unsigned int start, end;
+  int ip;
   enum { EMPTY, FETCHING, READY } state;
   char *data;
 };
@@ -211,7 +243,7 @@ static int number(const char **p, unsigned int expected)
 }
 
 static int header(struct worker *w, char *line, unsigned int size,
-                  const char *hash)
+                  const char *hash, struct sources *sources)
 {
   struct chunk *c = w->chunk;
   char *colon = strchr(line, ':'), *end;
@@ -239,15 +271,13 @@ static int header(struct worker *w, char *line, unsigned int size,
     return !strcasecmp(p, "identity");
   if (!strcasecmp(line, "Content-Type"))
     return strncasecmp(p, "multipart/", 10) != 0;
-  if (!strcasecmp(line, "X-Gnutella-Content-URN") || !strcasecmp(line, "Content-URN"))
-    return !strncasecmp(p, "urn:sha1:", 9) && !strcasecmp(p + 9, hash);
-  return 1;
+  return piecesHeader(line, p, hash, sources);
 }
 
 // At most one line or 8 KiB per worker per poll. Never read a future
 // response into a buffer that could be written for the current request.
 static int service(struct ranges *r, struct worker *w, unsigned int now,
-                   const char *version, const char *hash)
+                   const char *version, const char *hash, struct sources *sources)
 {
   static char buf[8192];
   struct wireWriter request;
@@ -312,7 +342,7 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     return 1;
   }
   if (buf[0])
-    return header(w, buf, r->size, hash);
+    return header(w, buf, r->size, hash, sources);
   w->phase = BODY;
   w->deadline = now + TIMEOUT_TRANS_DATA;
   return w->range && w->length;
@@ -320,7 +350,8 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
 
 enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
                             const char *version, const char *hash, int file,
-                            unsigned int *received, struct wireHost *fallback)
+                            unsigned int *received, struct wireHost *fallback,
+                            struct pieces *pieces, struct sources *sources)
 {
   int i, j, ok, healthy = 0, active = 0;
   struct worker *w, *whole = NULL;
@@ -331,7 +362,7 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
     w = &r->workers[i];
     if (w->chunk)
     {
-      ok = service(r, w, now, version, hash);
+      ok = service(r, w, now, version, hash, sources);
       if (!ok || w->chunk->state == READY)
       {
         closeSocket(w->socket);
@@ -353,16 +384,29 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
       healthy++;
     }
   }
+  // A header above may have invalidated the hint. The owner frees the
+  // verifier after this poll; do not commit against it in the meantime.
+  if (sources && sources->ignoreHints)
+    pieces = NULL;
   while (r->chunks[r->head].state == READY)
   {
     c = &r->chunks[r->head];
-    if (c->start != *received || !bigWrite(file, c->data, c->end - c->start, c->start))
+    if (c->start != *received)
       return RANGE_WRITE_ERROR;
-    *received = c->end;
+    switch (piecesWrite(pieces, file, received, c->data, c->end - c->start, c->ip))
+    {
+      case PIECE_OK: break;
+      case PIECE_BAD:
+        fallback->ip = c->ip;
+        return RANGE_BAD_PIECE;
+      default: return RANGE_WRITE_ERROR;
+    }
     if (*received == r->size)
       return RANGE_DONE;
     nextChunk(r, c);
     r->head = (r->head + 1) % r->count;
+    if (pieces)
+      break; // At most 64 KiB of Tiger hashing per poll
   }
   if (healthy < 2)
   {
@@ -396,6 +440,7 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
       continue;
     }
     w->chunk = c;
+    c->ip = w->host.ip;
     c->state = FETCHING;
     w->phase = CONNECT;
     w->deadline = now + TIMEOUT_TRANS_CONNECT;

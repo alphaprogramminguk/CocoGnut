@@ -2,6 +2,7 @@ extern void showSearch(int num);
 extern void removeSearchIcons(void);
 extern void searchView(void);
 extern void newSearch(char searchtext[]);
+extern int openMagnet(char *url);
 extern void queryHitReturned(const struct gnet_id *id, struct wireHits *hits);
 extern void clearIndividualResult(struct result *result);
 extern void searchStopCurrent(void);

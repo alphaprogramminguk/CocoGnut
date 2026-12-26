@@ -14,6 +14,7 @@
 #include "gnet_route.h"
 #include "stats.h"
 #include "search.h"
+#include "magnet.h"
 #include "transfer.h"
 #include "download.h"
 #include "upload.h"
@@ -28,8 +29,10 @@
 void redisplayGnets(void);
 int connectionFromIconBase(int iconbase);
 void openWindow(window_handle winh);
-void sendURL(char *url);
 void gnetDisplay(int number);
+
+#define HOME_URL "https://alpha-programming.co.uk/software/cocognut/"
+static unsigned int urlReference;
 
 void hideMainIcon(int icon)
 {
@@ -451,6 +454,10 @@ void alterDownloads(int queue, int action)
           if (ref->gnet.download[i].status != STATUS_STOPPED)
             break; // It was complete
 
+          // Only an explicit Restart gives rejected sources another chance.
+          ref->gnet.download[i].sources.excluded = 0;
+          ref->gnet.download[i].treeAttempts = 0;
+          ref->gnet.download[i].badPieces = 0;
           ref->gnet.download[i].status = STATUS_RESERVED;
           ref->gnet.dl_stopped--;
           ref->gnet.dl_trying++;
@@ -732,7 +739,7 @@ BOOL click(event_pollblock *event, void *passed)
         switch (iconh)
         {
           case 10: // Launch Alpha Programming URL
-            sendURL("https://alpha-programming.co.uk/software/cocognut/");
+            sendURL(HOME_URL);
             break;
         }
       }
@@ -1553,7 +1560,8 @@ void updateSentReceived(int num)
 BOOL keyPressed(event_pollblock *event)
 {
   int           entries;
-  char          tempstring[129], found = FALSE;
+  // mainpro icon 27 holds an extra byte to detect overlong pasted links.
+  char          tempstring[MAGNET_MAX + 2], found = FALSE;
   key_block     *keyblock;
   window_handle win;
 
@@ -1720,30 +1728,32 @@ void sendURL(char *url)
 {
   message_block block;
 
+  memset(&block, 0, sizeof(block));
   block.header.size    = 256;
   block.header.sender  = event_taskhandle;      // Task handle
   block.header.myref   = 0;                     // My reference
   block.header.yourref = 0;                     // Your reference
   block.header.action  = 0x4AF80;               // Send URL
 
-  strcpy(&block.data.bytes[0], url);
+  if (strlen(url) >= sizeof(block.data.bytes))
+    return;
+  strcpy(block.data.bytes, url);
 
   Wimp_SendMessage(event_USERMESSAGERECORDED, &block, 0, 0);
+  urlReference = block.header.myref;
 }
 
 BOOL message_URLOpen(event_pollblock *event, void *ref)
 {
   // Called when no URL handler is loaded
 
-  char url[280];
+  // Only the bounce of our own home page request can start a task.
+  if (event->type != event_USERMESSAGEACK || !urlReference ||
+      event->data.message.header.myref != urlReference)
+    return FALSE;
 
-  if (event->type == 19)
-  {
-    sprintf(url, "URLOpen_https %s", &event->data.bytes[0]);
-
-    Wimp_StartTask(url);
-  }
-
+  urlReference = 0;
+  Wimp_StartTask("URLOpen_https " HOME_URL);
   return TRUE;
 }
 
@@ -1785,6 +1795,17 @@ BOOL message_UserMessage(event_pollblock *event, void *passed)
     case event_USERMESSAGERECORDED:
       switch (event->data.message.header.action)
       {
+        case 0x4AF80: // InetSuite OpenURL, direct form only
+        {
+          message_block reply = event->data.message;
+          if (!magnetInline(reply.data.bytes, reply.header.size) ||
+              !openMagnet(reply.data.bytes))
+            return FALSE;
+          reply.header.yourref = reply.header.myref;
+          Wimp_SendMessage(event_USERMESSAGEACK, &reply, reply.header.sender, 0);
+          return TRUE;
+        }
+
         case message_HELPREQUEST:
           helpRequest(event);
           break;

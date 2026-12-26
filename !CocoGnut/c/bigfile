@@ -20,6 +20,11 @@ int bigClose(int file)
   return _swix(OS_Find, _INR(0,1), 0, file) == NULL;
 }
 
+int bigTruncate(int file, unsigned int size)
+{
+  return _swix(OS_Args, _INR(0,2), 3, file, size) == NULL;
+}
+
 int bigRead(int file, void *buf, int length, unsigned int position)
 {
   // Returns the number of bytes read, less than length only at the end of the

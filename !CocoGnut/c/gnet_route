@@ -10,6 +10,7 @@
 #include "gnet_hostcache.h"
 #include "gnet_con_init.h"
 #include "search.h"
+#include "magnet.h"
 #include "stats.h"
 #include "filestore.h"
 #include "timeout.h"
@@ -368,13 +369,17 @@ void sendQuery(int num, int connection)
   wireWrite8(&w, ref->gnet.firewalled ? 0xC0 : 0x80);
   wireWrite8(&w, 0);
 
-  text = charsetToUTF8(search->searchtext);
+  if (search->magnet.sha1[0])
+    magnetQuery(&w, &search->magnet);
+  else
+  {
+    text = charsetToUTF8(search->searchtext);
+    if (text == NULL)
+      return;
 
-  if (text == NULL)
-    return;
-
-  wireWriteString(&w, text);
-  free(text);
+    wireWriteString(&w, text);
+    free(text);
+  }
 
   if (sendMessage(connection, &w))
     statsIncrement(OUT, DESCRIPTOR_QUERY);

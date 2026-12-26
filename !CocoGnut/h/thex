@@ -1,0 +1,16 @@
+#ifndef COCOGNUT_THEX_H
+#define COCOGNUT_THEX_H
+
+#define THEX_MAX (112*1024)
+
+struct thex {
+  unsigned long long span;
+  unsigned int count;
+  unsigned char hashes[][24];
+};
+
+/* Returns the verified bottom level, to be freed by the caller, or NULL. */
+struct thex *thexParse(const unsigned char *body, unsigned int length,
+                       unsigned int size, const unsigned char root[24]);
+
+#endif

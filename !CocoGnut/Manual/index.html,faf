@@ -43,6 +43,11 @@
     </dl>
     <p>Files shown in grey are too large for RISC OS and cannot be downloaded. An underscore in a name stands for a character that your fonts do not have.</p>
 
+    <h3>Magnet links</h3>
+    <p>Paste a <code>magnet:?</code> link into the search box and press Return. CocoGnut searches for the file by checksum, even if people have given it different names. Choose a result and download it in the usual way. Opening a link doesn't start a download.</p>
+    <p>The search box takes links up to 2,048 characters long. If CocoGnut is already running, it can also accept short links sent directly by other applications using OpenURL.</p>
+    <p>The link needs a Gnutella SHA-1 checksum (<code>urn:sha1:</code>) or a bitprint (<code>urn:bitprint:</code>). A BitTorrent link with only a torrent hash won't work. Some parts of the Gnutella network don't pass on checksum searches, so you may find fewer results than when searching by name.</p>
+
     <h2 id="downloads">Downloads</h2>
     <p>The top half of the Downloads window lists files that are being downloaded or have finished. The bottom half is the queue. Files are usually queued because the other computer was busy or could not be reached, and CocoGnut tries them again later. Press Menu over a download to start it at once, cancel it or restart it.</p>
     <h3>Downloading from several people at once</h3>
@@ -51,8 +56,10 @@
     <p>For popular files, give the search a few seconds to find more copies before choosing Download. A new result won't interrupt a download already in progress, but it can help on the next attempt.</p>
     <p>By default CocoGnut uses up to three sources per file. To use just one, choose Configure from the icon bar menu, set <code>MaxSourcesPerDownload=1</code>, save the file and restart CocoGnut. If the line is missing, add it in the Downloading section.</p>
     <h3>Resuming and checking files</h3>
+    <p>A bitprint includes a second checksum called a Tiger Tree Hash. If a source supplies the matching tree, CocoGnut can check individual pieces as they arrive instead of waiting until the end to spot damage. If it can't get the tree, it can still check the finished file against the bitprint.</p>
+    <p>CocoGnut asks for the tree when it knows the Tiger checksum before connecting directly to a source. If it first learns about the tree in the reply to a file request, it can use it on a later attempt. It doesn't interrupt a transfer just to fetch the tree.</p>
     <p>CocoGnut writes the parts to disc in order. If you quit, any parts still waiting in memory will need downloading again. The next attempt starts at the end of the file on disc.</p>
-    <p>If a sender takes more than a minute to send 4KB, CocoGnut breaks that connection and keeps the partial file. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails is not moved to <code>Complete</code>. It stays in <code>Downloading</code> with <code>-bad</code> added to its name.</p>
+    <p>If a sender takes more than a minute to send 4KB, CocoGnut breaks that connection and keeps the partial file. If the network gave a SHA-1 checksum for the file, CocoGnut checks the finished download against it. A file that fails either checksum stays in <code>Downloading</code>. For a SHA-1 failure, CocoGnut adds <code>-bad</code> to the name if it can do so without replacing another file.</p>
     <p>If <code>Complete</code> already has a file of the same name, the new one gets a number, such as <code>Song-2/mp3</code>.</p>
     <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 

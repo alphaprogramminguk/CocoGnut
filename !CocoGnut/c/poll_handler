@@ -154,6 +154,11 @@ void serviceTransfers(int type)
   {
     if (type == ICON_DOWNLOADS)
     {
+      if (ref->gnet.download[i].preparing)
+      {
+        downloadPreparePoll(i);
+        continue;
+      }
       if (ref->gnet.download[i].ranges)
       {
         downloadRangesPoll(i);

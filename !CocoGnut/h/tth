@@ -1,0 +1,27 @@
+#ifndef COCOGNUT_TTH_H
+#define COCOGNUT_TTH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define TTH_DIGEST_SIZE 24
+#define TTH_LEAF_SIZE 1024
+
+/* One pending leaf and one subtree per set bit of the completed leaf count.
+   54 levels of 1 KiB leaves cover every 64-bit byte count. */
+struct tth {
+  uint64_t leaves;
+  unsigned int used;
+  unsigned char leaf[1 + TTH_LEAF_SIZE];
+  unsigned char stack[54][TTH_DIGEST_SIZE];
+};
+
+void tthInit(struct tth *ctx);
+void tthUpdate(struct tth *ctx, const void *data, size_t len);
+void tthFinal(struct tth *ctx, unsigned char out[TTH_DIGEST_SIZE]);
+/* The result may overwrite either input. */
+void tthParent(const unsigned char left[TTH_DIGEST_SIZE],
+               const unsigned char right[TTH_DIGEST_SIZE],
+               unsigned char out[TTH_DIGEST_SIZE]);
+
+#endif

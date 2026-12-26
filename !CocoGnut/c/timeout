@@ -325,6 +325,9 @@ int timeoutCheck(int type, int num)
 
       download = &ref->gnet.download[num];
 
+      if (download->preparing)
+        break; // THEX has an absolute deadline; prefix reads have no socket.
+
       switch (download->status)
       {
         case STATUS_CONNECTING:

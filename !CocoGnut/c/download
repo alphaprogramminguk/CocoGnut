@@ -14,6 +14,8 @@
 #include "namefont.h"
 #include "bg_file.h"
 #include "bigfile.h"
+#include "pieces.h"
+#include "tth.h"
 #include "timeout.h"
 #include "transfer.h"
 #include "setup.h"
@@ -47,6 +49,14 @@ static void downloadFinished(int num)
   updateStatusIcons(DOWNLOADS);
 }
 
+static int downloadExtent(const char *path, unsigned int *extent)
+{
+  if (bigSize(path, extent))
+    return TRUE;
+  *extent = 0; // OS_File can change R4 even for a missing file.
+  return Filing_GetObjType(path) == filing_NOTFOUND;
+}
+
 static int downloadReady(int num)
 {
   // Finds how much of the file is on the disc. Returns FALSE if there is
@@ -69,14 +79,10 @@ static int downloadReady(int num)
 
   // If there is no such file, this leaves it at 0
 
-  if (!bigSize(download->pathname, &download->received))
+  if (!downloadExtent(download->pathname, &download->received))
   {
-    download->received = 0;
-    if (Filing_GetObjType(download->pathname) != filing_NOTFOUND)
-    {
-      downloadCloseConnection(num, "Cannot check file size", FALSE);
-      return FALSE;
-    }
+    downloadCloseConnection(num, "Cannot check file size", FALSE);
+    return FALSE;
   }
 
   if (download->received > download->size)
@@ -133,6 +139,7 @@ static void startSingle(int num, struct wireHost host)
     getHostname(host.ip, d->iptext);
   }
   setDownloadStatusText(num, "Connecting...");
+  d->binary = BINARY_INIT;
   d->socket = socketConnectToAddr(host.ip, host.port);
   d->status = STATUS_CONNECTING;
   if (d->socket < 0)
@@ -164,6 +171,146 @@ static void releaseSockets(struct download *d)
   d->socket = -1;
 }
 
+static void discardTree(struct download *d)
+{
+  piecesFree(d->pieces);
+  d->pieces = NULL;
+  d->preparing = 0;
+}
+
+static void startData(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  d->preparing = 0;
+  if (!d->ranges)
+  {
+    startSingle(num, d->peer);
+    return;
+  }
+  if (!d->file)
+    d->file = bigOpen(d->pathname, d->received ? BIG_UPDATE : BIG_CREATE);
+  if (!d->file)
+  {
+    downloadCloseConnection(num, "Could not open file", TRUE);
+    return;
+  }
+  decrementDownloads(num);
+  d->status = STATUS_CONNECTED;
+  ref->gnet.downloads++;
+  rangeStatus(num);
+  updateStatusIcons(DOWNLOADS);
+}
+
+enum { FETCH_TREE = 1, CHECK_PREFIX };
+
+void downloadPreparePoll(int num)
+{
+  struct download *d = &ref->gnet.download[num];
+  enum pieceResult result;
+  unsigned int extent, start;
+
+  if (d->preparing == FETCH_TREE)
+  {
+    result = d->sources.ignoreHints ? PIECE_UNAVAILABLE :
+             piecesFetch(d->pieces, Time_Monotonic(), VERSION, d->sha1,
+                         d->size, &d->sources.root);
+    if (result == PIECE_MORE)
+      return;
+    if (result != PIECE_OK)
+      sourceDropHint(&d->sources);
+    // The preflight may have taken seconds. Do not overwrite a new file.
+    if (!downloadExtent(d->pathname, &extent) || extent != d->received)
+    {
+      downloadCloseConnection(num, "File changed", FALSE);
+      return;
+    }
+    if (result != PIECE_OK)
+    {
+      discardTree(d);
+      startData(num);
+      return;
+    }
+    d->file = bigOpen(d->pathname, d->received ? BIG_UPDATE : BIG_CREATE);
+    if (!d->file)
+    {
+      downloadCloseConnection(num, "Could not open file", TRUE);
+      return;
+    }
+    d->preparing = CHECK_PREFIX;
+    setDownloadStatusText(num, "Checking partial file...");
+  }
+  if (d->sources.ignoreHints)
+  {
+    discardTree(d);
+    startData(num);
+    return;
+  }
+  start = Time_Monotonic();
+  do
+    result = piecesResume(d->pieces, d->file, d->received);
+  while (result == PIECE_MORE && Time_Monotonic() - start < 2);
+  if (result == PIECE_MORE)
+    return;
+  if (result == PIECE_IO || (result == PIECE_BAD && d->sources.root.present == 2))
+  {
+    downloadCloseConnection(num, result == PIECE_IO ? "File read error" :
+                            "Wrong partial file", FALSE);
+    return;
+  }
+  if (result == PIECE_BAD)
+  {
+    sourceDropHint(&d->sources);
+    discardTree(d);
+  }
+  startData(num);
+}
+
+static void retryPiece(int num, int last)
+{
+  struct download *d = &ref->gnet.download[num];
+  struct sources *s = &d->sources;
+  struct wireHost hosts[2];
+  int culprit = piecesCulprit(d->pieces), n;
+
+  releaseSockets(d);
+  decrementDownloads(num);
+  d->status = STATUS_RESERVED;
+  ref->gnet.dl_trying++;
+  if (culprit && s->excluded < 3)
+    s->bad[s->excluded++] = culprit;
+  n = chooseHosts(s, hosts, 2);
+  if (++d->badPieces >= 3 || !n)
+  {
+    if (s->root.present == 2)
+    {
+      downloadCloseConnection(num, "Bad Tiger tree piece", FALSE);
+      return;
+    }
+    // An unauthenticated tree must not permanently veto valid SHA-1 data.
+    sourceDropHint(s);
+    discardTree(d);
+    n = chooseHosts(s, hosts, 2);
+    if (!n)
+    {
+      downloadCloseConnection(num, "Waiting for a slot", TRUE);
+      return;
+    }
+  }
+  d->peer = hosts[n > 1 && hosts[0].ip == last ? 1 : 0];
+  sourceAdvance(s, &d->peer, 1);
+  if (d->pieces)
+  {
+    // Keep the handle and the authenticated tree. Only a partial piece
+    // from before we opened the file can need reading again.
+    d->preparing = CHECK_PREFIX;
+    d->status = STATUS_CONNECTING;
+    setDownloadStatusText(num, "Retrying bad piece...");
+  }
+  else
+    startSingle(num, d->peer);
+  updateStatusIcons(DOWNLOADS);
+}
+
 void downloadRangesPoll(int num)
 {
   struct download *d = &ref->gnet.download[num];
@@ -171,8 +318,11 @@ void downloadRangesPoll(int num)
   int count = rangesActive(d->ranges);
   struct wireHost fallback;
 
-  switch (rangesPoll(d->ranges, Time_Monotonic(), VERSION, d->sha1,
-                     d->file, &d->received, &fallback))
+  enum rangeResult result = rangesPoll(d->ranges, Time_Monotonic(), VERSION, d->sha1,
+                                        d->file, &d->received, &fallback, d->pieces, &d->sources);
+  if (d->pieces && d->sources.ignoreHints)
+    discardTree(d);
+  switch (result)
   {
     case RANGE_MORE:
       if (before != d->received || count != rangesActive(d->ranges))
@@ -183,6 +333,9 @@ void downloadRangesPoll(int num)
       break;
     case RANGE_WRITE_ERROR:
       downloadCloseConnection(num, "Disc full/File error", FALSE);
+      break;
+    case RANGE_BAD_PIECE:
+      retryPiece(num, fallback.ip);
       break;
     case RANGE_BUSY:
       downloadCloseConnection(num, "Sources busy", TRUE);
@@ -195,13 +348,14 @@ void downloadRangesPoll(int num)
     case RANGE_SINGLE:
       sourceFallback(&d->sources, d->ranges);
       // The remaining host already owns a slot. Resume by length as usual.
-      if (!bigClose(d->file))
+      if (!d->pieces && !bigClose(d->file))
       {
         d->file = 0;
         downloadCloseConnection(num, "File close error", FALSE);
         return;
       }
-      d->file = 0;
+      if (!d->pieces)
+        d->file = 0;
       releaseSockets(d);
       decrementDownloads(num);
       ref->gnet.dl_trying++;
@@ -230,6 +384,7 @@ void downloadStart(int num)
 
   if (!downloadReady(num))
     return;
+  download->originalExtent = download->received;
 
   download->push = FALSE;
   s = &download->sources;
@@ -256,6 +411,11 @@ void downloadStart(int num)
   count = chooseHosts(s, hosts, ref->gnet.settings.dl_sources);
   if (!count)
   {
+    if (s->excluded && !sourceSelect(s, NULL, 0, 1, 1, hosts, 1))
+    {
+      downloadCloseConnection(num, "Bad Tiger tree piece", FALSE);
+      return;
+    }
     downloadCloseConnection(num, "Waiting for a slot", TRUE);
     setTransferRetryTime(num, 5000);
     return;
@@ -265,28 +425,28 @@ void downloadStart(int num)
 
   sourceAdvance(s, hosts, download->ranges ? rangesActive(download->ranges) : 1);
 
-  if (!download->ranges)
+  download->peer = hosts[0];
+  if (s->root.present && download->treeAttempts < 3)
   {
-    startSingle(num, hosts[0]);
-    return;
+    download->treeAttempts++;
+    download->pieces = piecesStart(hosts[0], Time_Monotonic());
+    if (download->pieces)
+    {
+      download->preparing = FETCH_TREE;
+      download->status = STATUS_CONNECTING;
+      setDownloadStatusText(num, "Requesting Tiger tree...");
+      return;
+    }
+    sourceDropHint(s);
   }
-  download->file = bigOpen(download->pathname,
-                           download->received ? BIG_UPDATE : BIG_CREATE);
-  if (!download->file)
-  {
-    downloadCloseConnection(num, "Could not open file", TRUE);
-    return;
-  }
-  decrementDownloads(num);
-  download->status = STATUS_CONNECTED;
-  ref->gnet.downloads++;
-  rangeStatus(num);
-  updateStatusIcons(DOWNLOADS);
+  startData(num);
 }
 
 static int matchSource(struct download *d, const struct result *result)
 {
   if (!d->sha1[0] || d->size != result->size || strcmp(d->sha1, result->sha1))
+    return FALSE;
+  if (!sourceMatchRoot(&d->sources, &result->root))
     return FALSE;
   if (!result->flagPush)
     sourceAdd(&d->sources, result->ip, result->port, result->flagBusy);
@@ -437,6 +597,8 @@ void downloadFile(struct result *result)
   download->serventid = result->serventid;
   download->size      = result->size;
   wireCopySha1(download->sha1, result->sha1, strlen(result->sha1));
+  if (download->sha1[0])
+    download->sources.root = result->root;
   if (!result->flagPush)
     sourceAdd(&download->sources, result->ip, result->port, result->flagBusy);
   if (download->sha1[0])
@@ -635,14 +797,13 @@ static void downloadCheckFailed(int num)
 
   download = &ref->gnet.download[num];
 
-  snprintf(bad, sizeof(bad), "%s-bad", download->pathname);
-
-  // If there is one already, or the name is too long, then it has to go.
-  // OS_FSControl 25 is rename, and OS_File 6 is delete
-
-  if (SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, download->pathname,
-          bad) != NULL)
-    SWI(2, 0, SWI_OS_File | XOS_Bit, 6, download->pathname);
+  // If rename fails leave the file in place. It may predate this download.
+  if (strlen(download->pathname) + 4 < sizeof(bad))
+  {
+    snprintf(bad, sizeof(bad), "%s-bad", download->pathname);
+    if (Filing_GetObjType(bad) == filing_NOTFOUND)
+      SWI(3, 0, SWI_OS_FSControl | XOS_Bit, 25, download->pathname, bad);
+  }
 
   download->status = STATUS_STOPPED;
   setDownloadStatusText(num, "Wrong contents");
@@ -658,6 +819,8 @@ void downloadCheckPoll(void)
 
   static unsigned char buf[65536];
   static SHA1_CTX      context;
+  static struct tth    tiger;
+  unsigned char        root[24];
   unsigned char        digest[20];
   char                 hash[WIRE_SHA1], text[32];
   int                  i, num = -1, length, percent, start;
@@ -684,6 +847,7 @@ void downloadCheckPoll(void)
     download->file    = bigOpen(download->pathname, BIG_READ);
     download->checked = 0;
     SHA1Init(&context);
+    tthInit(&tiger);
 
     if (download->file == 0)
     {
@@ -705,6 +869,8 @@ void downloadCheckPoll(void)
       return;
     }
 
+    if (download->sources.root.present == 2)
+      tthUpdate(&tiger, buf, length); // SHA1Update can modify buf
     SHA1Update(&context, buf, length);
     download->checked += length;
   }
@@ -729,10 +895,21 @@ void downloadCheckPoll(void)
   SHA1Final(digest, &context);
   wireSha1Text(digest, hash);
 
-  if (download->checked == download->size && strcmp(hash, download->sha1) == 0)
-    transferCompleted(num);
-  else
+  if (download->checked != download->size || strcmp(hash, download->sha1))
+  {
     downloadCheckFailed(num);
+    return;
+  }
+  if (download->sources.root.present == 2)
+  {
+    tthFinal(&tiger, root);
+    if (memcmp(download->sources.root.bytes, root, sizeof(root)))
+    {
+      downloadCloseConnection(num, "Wrong Tiger tree root", FALSE);
+      return;
+    }
+  }
+  transferCompleted(num);
 }
 
 void downloadDecodeBinary(int num, char *buf, int length)
@@ -757,15 +934,20 @@ void downloadDecodeBinary(int num, char *buf, int length)
   if (length > download->size - download->received)
     length = download->size - download->received;
 
-  if (!bigWrite(download->file, buf, length, download->received))
+  if (download->pieces && download->sources.ignoreHints)
+    discardTree(download);
+  switch (piecesWrite(download->pieces, download->file, &download->received,
+                      buf, length, download->peer.ip))
   {
-    debug(DEBUG_TRANSFER, DEBUG_WARNING,
-          "Could not write data to file (disc full?)\n");
-    downloadCloseConnection(num, "Disc full/File error", TRUE);
-    return;
+    case PIECE_OK: break;
+    case PIECE_BAD:
+      retryPiece(num, download->peer.ip);
+      return;
+    default:
+      downloadCloseConnection(num, "Disc full/File error", !download->pieces);
+      return;
   }
 
-  download->received += length;
   transferProgress(num, ICON_DOWNLOADS, download->received, download->size);
 
   // Simply closing the connection will make it recognise that it is complete
@@ -829,6 +1011,7 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
   if (download->status == STATUS_COMPLETED)
     return;
   releaseSockets(download);
+  discardTree(download);
 
   // Close the file handle
 
@@ -836,7 +1019,8 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
   {
     written = bigClose(download->file);
     download->file = 0;
-    setFileType(num);
+    if (download->status != STATUS_CHECKING && download->received > download->originalExtent)
+      setFileType(num);
     if (!written)
       reason = "File close error";
   }
@@ -887,7 +1071,7 @@ void downloadConnectedSocket(int num)
   ref->gnet.dl_trying--;
   updateStatusIcons(DOWNLOADS);
 
-  if (!downloadReady(num))
+  if (!download->file && !downloadReady(num))
     return;
 
   // Send initialisation string. Asking for the hash is better, as it does
@@ -986,6 +1170,12 @@ void downloadHeader(int num, const char *header, const char *data)
   if (!download->accepted)
     return;
 
+  if (download->sha1[0] && !piecesHeader(header, data, download->sha1, &download->sources))
+  {
+    downloadCloseConnection(num, "Different file hash", TRUE);
+    return;
+  }
+
   if (strcasecmp(header, "Content-Range") == 0)
   {
     // bytes 100-199/200, though older servents have = instead of a space
@@ -1053,8 +1243,9 @@ void downloadHeadersReceived(int num)
     return;
   }
 
-  download->file = bigOpen(download->pathname,
-                           download->received == 0 ? BIG_CREATE : BIG_UPDATE);
+  if (!download->file)
+    download->file = bigOpen(download->pathname,
+                             download->received == 0 ? BIG_CREATE : BIG_UPDATE);
 
   if (download->file == 0)
   {
@@ -1085,6 +1276,7 @@ void clearDownload(int num)
   // If the download is in progress, we wish to close the connection
 
   releaseSockets(download);
+  discardTree(download);
 
   if (download->file != 0)
     bigClose(download->file);

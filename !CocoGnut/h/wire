@@ -98,6 +98,19 @@ struct wireHits
     struct wireReader results; /* For wireReadHit */
   };
 
+struct tthRoot
+  {
+    unsigned char bytes[24];
+    int present;                /* 0 absent, 1 peer, 2 pinned by magnet */
+  };
+
+struct magnet
+  {
+    char sha1[WIRE_SHA1];       /* Empty for a keyword search */
+    struct tthRoot root;
+    long long size;             /* -1 if unspecified */
+  };
+
 struct wireHit
   {
     unsigned int index;
@@ -105,6 +118,7 @@ struct wireHit
     const char   *name;        /* UTF-8, or whatever was sent */
     char         info[64];    /* Text such as "128 kbps", or "" */
     char         sha1[WIRE_SHA1];
+    struct tthRoot root;
   };
 
 struct wireHost
@@ -166,5 +180,11 @@ extern int wirePublicAddress(int ip, int port);
 /* Base 32 text of 20 raw bytes; and checking and copying such a text */
 extern void wireSha1Text(const unsigned char raw[20], char out[WIRE_SHA1]);
 extern int wireCopySha1(char out[WIRE_SHA1], const char *in, int length);
+
+extern int wireCopyRoot(struct tthRoot *out, const char *text, int length);
+extern void wireRootText(const struct tthRoot *root, char out[40]);
+/* 1 merged, 0 unknown URN, -1 invalid or conflicting identity */
+extern int wireMergeUrn(char sha1[WIRE_SHA1], struct tthRoot *root,
+                        const char *text, int length);
 
 #endif

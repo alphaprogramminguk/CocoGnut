@@ -2,6 +2,7 @@ extern int activeDownloads(void);
 extern void downloadStart(int num);
 extern int downloadOffer(const struct result *result);
 extern void downloadRangesPoll(int num);
+extern void downloadPreparePoll(int num);
 extern void downloadFile(struct result *result);
 extern void downloadView(void);
 extern int downloadFromIconBase(int iconbase, char queued);

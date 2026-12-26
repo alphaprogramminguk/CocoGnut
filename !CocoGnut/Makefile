@@ -9,7 +9,8 @@ objs =  o.bigfile o.charset o.namefont o.connection_lib o.download o.gnet_con_in
 	o.search o.setup o.stats o.bg_file o.gwebcache \
         o.filestore o.upload o.transfer o.upgrade o.queryqueue \
 	o.statesave o.timeout o.debug o.gnet_core o.security o.help \
-	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor o.ranges
+	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor \
+	o.ranges o.tth o.thex o.pieces o.magnet
 
 # Compile options:
 #linkopts	= -mlibscl Desk:^.o.Desk -o !RunImage
@@ -64,6 +65,18 @@ o.connection_lib:	c.connection_lib
 
 o.download:	c.download
 		gcc $(compileropts) $(warnopts) -c -o download.o c.download
+
+o.magnet:	c.magnet
+		gcc $(compileropts) $(warnopts) -c -o magnet.o c.magnet
+
+o.pieces:	c.pieces
+		gcc $(compileropts) $(warnopts) -c -o pieces.o c.pieces
+
+o.thex:		c.thex
+		gcc $(compileropts) $(warnopts) -c -o thex.o c.thex
+
+o.tth:		c.tth
+		gcc $(compileropts) $(warnopts) -c -o tth.o c.tth
 
 o.ranges:	c.ranges
 		gcc $(compileropts) $(warnopts) -c -o ranges.o c.ranges

@@ -213,7 +213,7 @@ void helpRequest(event_pollblock *event)
 
       case ICON_SEARCH_NEWWRITE:
       case ICON_SEARCH_NEWLABEL:
-        helpReply(event, "Enter a new search in the text box and press " \
+        helpReply(event, "Enter search words or a SHA-1 or bitprint magnet link and press " \
                   "RETURN to activate it");
         break;
     }

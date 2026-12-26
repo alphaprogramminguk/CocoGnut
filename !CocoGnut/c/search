@@ -2,6 +2,7 @@
 
 #include "cocognut.h"
 #include "search.h"
+#include "magnet.h"
 
 #include "connection_lib.h"
 #include "gnet_main.h"
@@ -82,11 +83,30 @@ void searchView(void)
   showSearch(ref->gnet.selectedsearch);
 }
 
-void newSearch(char searchtext[])
+static int startSearch(char *searchtext, int external)
 {
   int           searches, i;
   char          tempstring[32], redisplayMenu;
   struct search *search;
+
+  struct magnet wanted;
+  char canonical[MAGNET_CANONICAL];
+  int kind = magnetParse(searchtext, &wanted, canonical);
+
+  if (external && (kind != 1 || ref->gnet.searches == SEARCH_ENTRIES))
+    return FALSE;
+  if (kind < 0)
+  {
+    errorReport(0, "Invalid magnet link. Use a Gnutella SHA-1 or bitprint link.");
+    return FALSE;
+  }
+  if (kind == 1)
+    searchtext = canonical;
+  else if (strlen(searchtext) > 128)
+  {
+    errorReport(0, "Search terms must be at most 128 characters long");
+    return FALSE;
+  }
 
   // Insert data into relevant search array
 
@@ -99,14 +119,14 @@ void newSearch(char searchtext[])
 
     errorReport(0, "Sorry, but you can only perform %d searches " \
                  "simultaneously", SEARCH_ENTRIES);
-    return;
+    return FALSE;
   }
 
   if (strlen(searchtext) == 0)
   {
     errorReport(0, "You must enter a search string in order to " \
                  "perform a search");
-    return;
+    return FALSE;
   }
 
   search->searchtext = malloc(strlen(searchtext) + 1);
@@ -114,7 +134,7 @@ void newSearch(char searchtext[])
   if (search->searchtext == NULL)
   {
     errorReport(0, "Could not start new search - out of memory");
-    return;
+    return FALSE;
   }
 
   strcpy(search->searchtext, searchtext);
@@ -126,9 +146,10 @@ void newSearch(char searchtext[])
     free(search->searchtext);
 
     errorReport(0, "Could not start new search - out of memory (2)");
-    return;
+    return FALSE;
   }
 
+  search->magnet    = wanted;
   search->results   = 0;
   search->arraysize = SEARCH_DEFAULT;
   search->windowpos = 0;
@@ -183,7 +204,8 @@ void newSearch(char searchtext[])
 
   // Clear the text in the 'New Search' box and remove icons
 
-  Icon_SetText(ref->win.main, ICON_SEARCH_NEWWRITE, "");
+  if (!external)
+    Icon_SetText(ref->win.main, ICON_SEARCH_NEWWRITE, "");
 
   if (ref->win.viewing == ICON_SEARCH)
     removeSearchIcons();
@@ -207,6 +229,17 @@ void newSearch(char searchtext[])
     //               menu_currentpos.y);
     Menu_Show((void *)-1, 0, 0);
   }
+  return TRUE;
+}
+
+void newSearch(char searchtext[])
+{
+  startSearch(searchtext, FALSE);
+}
+
+int openMagnet(char *url)
+{
+  return startSearch(url, TRUE);
 }
 
 static int alreadyFound(struct search *search, const struct wireHits *hits,
@@ -252,7 +285,8 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
 
   search = &ref->gnet.search[searchnum];
 
-  if (search->results >= MAX_RESULTS || !usableName(hit->name) ||
+  if (!magnetMatches(&search->magnet, hit) ||
+      search->results >= MAX_RESULTS || !usableName(hit->name) ||
       alreadyFound(search, hits, hit))
     return;
 
@@ -296,6 +330,7 @@ static void processQueryHit(int searchnum, const struct wireHits *hits,
   result->port      = hits->port;
   result->speed     = hits->speed;
   result->serventid = hits->servent;
+  result->root = search->magnet.root.present ? search->magnet.root : hit->root;
   strcpy(result->sha1,   hit->sha1);
   strcpy(result->vendor, hits->vendor);
 
@@ -361,8 +396,9 @@ void queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
     return;
   }
 
-  for (i = 0; i < hits->count && wireReadHit(&hits->results, &hit); i++)
-    processQueryHit(searchnum, hits, &hit);
+  for (i = 0; i < hits->count && !hits->results.bad; i++)
+    if (wireReadHit(&hits->results, &hit))
+      processQueryHit(searchnum, hits, &hit);
 
   debug(DEBUG_GNET, DEBUG_AUTOACTION, "QueryHit: Search %d now has %d " \
         "results\n", searchnum, ref->gnet.search[searchnum].results);

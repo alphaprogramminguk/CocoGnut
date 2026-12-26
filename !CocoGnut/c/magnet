@@ -1,0 +1,144 @@
+// Exact searches only. Never retain names, trackers or source URLs.
+
+#include <stdio.h>
+#include <string.h>
+#include "magnet.h"
+
+static int hexDigit(int c)
+{
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+static int decode(char *field)
+{
+  char *p = field;
+  int c, high, low;
+
+  while (*field)
+  {
+    c = (unsigned char)*field++;
+    if (c == '%')
+    {
+      if ((high = hexDigit(*field++)) < 0 || (low = hexDigit(*field++)) < 0)
+        return 0;
+      c = high * 16 + low;
+    }
+    if (c < 32 || c == 127)
+      return 0;
+    *p++ = c;
+  }
+  *p = 0;
+  return 1;
+}
+
+static int parameter(struct magnet *out, char *name, char *value)
+{
+  long long size = 0;
+  int digit;
+  char *suffix;
+
+  if (!decode(name) || !*name || !decode(value))
+    return 0;
+  if (strncasecmp(name, "xt", 2) && strncasecmp(name, "xl", 2))
+    return 1;
+  if (name[2])
+  {
+    suffix = name + 3;
+    if (name[2] != '.' || !*suffix || suffix[strspn(suffix, "0123456789")])
+      return 0;
+  }
+  if (!strncasecmp(name, "xt", 2))
+    return wireMergeUrn(out->sha1, &out->root, value, strlen(value)) == 1;
+
+  if (!*value)
+    return 0;
+  while (*value)
+  {
+    digit = *value++ - '0';
+    if (digit < 0 || digit > 9 || size > (0x7FFFFFFFFFFFFFFFLL - digit) / 10)
+      return 0;
+    size = size * 10 + digit;
+  }
+  if (out->size >= 0 && out->size != size)
+    return 0;
+  out->size = size;
+  return 1;
+}
+
+int magnetParse(const char *text, struct magnet *out,
+                char canonical[MAGNET_CANONICAL])
+{
+  char copy[MAGNET_MAX + 1], tree[40], *field, *next, *value;
+  int length;
+
+  memset(out, 0, sizeof(*out));
+  out->size = -1;
+  for (length = 0; length <= MAGNET_MAX && text[length] &&
+       (unsigned char)text[length] <= ' '; length++)
+    ;
+  if (length > MAGNET_MAX)
+    return -1;
+  if (strncasecmp(text + length, "magnet:", 7))
+    return 0;
+  if (length || text[7] != '?')
+    return -1;
+  for (length = 0; length <= MAGNET_MAX && text[length]; length++)
+    if (text[length] == '#')
+      return -1;
+  if (length > MAGNET_MAX)
+    return -1;
+  strcpy(copy, text + 8);
+
+  // Split before decoding, so escaped punctuation cannot add a parameter.
+  for (field = copy; field; field = next)
+  {
+    next = strchr(field, '&');
+    if (next)
+      *next++ = 0;
+    value = strchr(field, '=');
+    if (!value)
+      return -1;
+    *value++ = 0;
+    if (!parameter(out, field, value))
+      return -1;
+  }
+  if (!out->sha1[0])
+    return -1;
+
+  // At most 119 characters, well inside a saved Searches line.
+  if (out->root.present)
+  {
+    out->root.present = 2;
+    wireRootText(&out->root, tree);
+    sprintf(canonical, "magnet:?xt=urn:bitprint:%s.%s", out->sha1, tree);
+  }
+  else
+    sprintf(canonical, "magnet:?xt=urn:sha1:%s", out->sha1);
+  if (out->size >= 0)
+    sprintf(canonical + strlen(canonical), "&xl=%lld", out->size);
+  return 1;
+}
+
+int magnetMatches(const struct magnet *wanted, const struct wireHit *hit)
+{
+  return !wanted->sha1[0] ||
+         (!strcmp(wanted->sha1, hit->sha1) &&
+          (wanted->size < 0 || wanted->size == hit->size) &&
+          (!wanted->root.present || !hit->root.present ||
+           !memcmp(wanted->root.bytes, hit->root.bytes, 24)));
+}
+
+void magnetQuery(struct wireWriter *w, const struct magnet *wanted)
+{
+  wireWriteString(w, "\\");
+  wirePrintf(w, "urn:sha1:%s", wanted->sha1);
+}
+
+int magnetInline(const char *data, int size)
+{
+  return size >= 32 && size <= 256 && !(size & 3) &&
+         memchr(data, 0, size - 20) && !strncasecmp(data, "magnet:?", 8);
+}

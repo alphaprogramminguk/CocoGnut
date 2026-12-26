@@ -1,0 +1,17 @@
+#ifndef COCOGNUT_MAGNET_H
+#define COCOGNUT_MAGNET_H
+
+#include "wire.h"
+
+#define MAGNET_MAX 2048
+#define MAGNET_CANONICAL 128
+
+/* 1 valid, 0 ordinary text, -1 malformed or unsupported magnet */
+extern int magnetParse(const char *text, struct magnet *out,
+                       char canonical[MAGNET_CANONICAL]);
+extern int magnetMatches(const struct magnet *wanted, const struct wireHit *hit);
+extern void magnetQuery(struct wireWriter *w, const struct magnet *wanted);
+/* Direct InetSuite OpenURL payload only; size includes the Wimp header. */
+extern int magnetInline(const char *data, int size);
+
+#endif

@@ -11,6 +11,7 @@
 
 extern int bigOpen(const char *name, int mode); // Returns 0 if it cannot
 extern int bigClose(int file); // FALSE if the last of it was not written
+extern int bigTruncate(int file, unsigned int size);
 extern int bigRead(int file, void *buf, int length, unsigned int position);
 extern int bigWrite(int file, const void *buf, int length,
                     unsigned int position);

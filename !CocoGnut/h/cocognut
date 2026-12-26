@@ -633,6 +633,7 @@ struct result
     char   iptext[16];          // A textual representation of the IP
     struct gnet_id serventid;   // 16 byte Gnutella UID
     char   sha1[WIRE_SHA1];     // Hash of the file, or ""
+    struct tthRoot root;
   };
 
 #define FLAG_PUSH         1
@@ -654,6 +655,7 @@ struct search
     int            arraysize;     // Size of the actual array
     int            windowpos;     // Y position of the window
     struct result  *array;        // The actual array
+    struct magnet magnet;
   };
 
 // Current downloads array
@@ -677,6 +679,9 @@ struct download
     struct gnet_id serventid; // Servent identifier for pushes
     char   sha1[WIRE_SHA1];   // Hash of the file, or ""
 
+    struct pieces *pieces;
+    int preparing, treeAttempts, badPieces;
+    unsigned int originalExtent;
     struct sources sources;
     struct ranges *ranges;
     struct wireHost peer;     // Actual connection, not necessarily the original hit
