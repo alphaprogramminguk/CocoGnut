@@ -172,7 +172,7 @@ static void tlsLimit(int l, int ip, int port)
 
 int main(void)
 {
-  static char big[70000], buf[1024];
+  static char big[8193], buf[1024];
   int l, c, s, ip, port, n, i;
 
   signal(SIGPIPE, SIG_IGN);
@@ -213,8 +213,16 @@ int main(void)
   assert(line(s, buf, 1024, &n) == 0 && n == 3000);
   assert(line(s, big, n, &n) == 1 && strlen(big) == 2999);
 
-  /* Endless line is refused */
+  /* The largest accepted line leaves the following binary byte untouched. */
   memset(big, 'x', sizeof(big));
+  big[8191] = '\n';
+  assert(netSendData(c, big, sizeof(big)) == sizeof(big));
+  assert(line(s, big, 8192, &n) == 1 && n == 8192 && strlen(big) == 8191);
+  assert(netReadData(s, buf, sizeof(buf)) == 1 && buf[0] == 'x');
+
+  /* One byte over the limit, even with a terminating LF. */
+  memset(big, 'x', sizeof(big));
+  big[8192] = '\n';
   assert(netSendData(c, big, sizeof(big)) == sizeof(big));
   for (i = 0; i < 1000 && !netReadLine(s, buf, 1024, ENET_EOL_LF, &n, &n); i++)
     usleep(100);

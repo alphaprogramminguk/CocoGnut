@@ -344,7 +344,7 @@ static void testMessages(void)
 static void testStream(int compress, int step)
 {
   struct netStream a = {0}, b = {0};
-  unsigned char buf[2048], big[60000];
+  unsigned char buf[2048], big[WIRE_HEADER + WIRE_MAX_PAYLOAD];
   const unsigned char *message;
   struct wireWriter w;
   int i, n, length = makeHits(buf, sizeof(buf)), bigLength, got = 0;
@@ -374,7 +374,7 @@ static void testStream(int compress, int step)
     assert(n == 0);
     free(part);
   }
-  assert(got == 21);
+  assert(got == 21 && b.inSize == bigLength);
 
   for (i = 0; streamQueue(&a, big, bigLength); i++) assert(i < 10);
   memset(buf, 0xFF, sizeof(buf));

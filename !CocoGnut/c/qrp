@@ -8,379 +8,167 @@
 #include "database.h"
 #include "zlib:zlib.h"
 
-                              ////////////////////
-                              // QRP Functions ///
-                              ////////////////////
-
 #define A_INT        0x4F1BBCDC
 #define QRP_DENSITY  0.01 // Maximum density is 1% of the table being full
-#define QRP_MINBITS  14   // 16 KB
-#define QRP_MAXBITS  21   //  2 MB
+#define QRP_MINBITS  14
+#define QRP_MAXBITS  21
 
-int qrpTableSize(void)
+static int qrpHash(const char *string, int bits)
 {
-  // Returns the size of the table in bytes (4 bits/entry)
+  unsigned int value = 0, i, character;
 
-  return 1 << (ref->gnet.qrp.bits - 1);
+  for (i = 0; string[i]; i++)
+  {
+    character = (unsigned char)string[i];
+    if (character >= 'A' && character <= 'Z')
+      character += 'a' - 'A';
+
+    value ^= character << ((i & 3) * 8);
+  }
+
+  return (value * A_INT) >> (32 - bits);
 }
 
-int qrpHash(char *string, char bits)
+static int qrpInsert(int hash)
 {
-  // Returns the hash value of a particular string (fitting within
-  // 'bits' bits)
+  // RESET sets every hop count to 2. A hit changes it by -1 (0xf),
+  // with even hashes in the high nibble. Misses need no change.
+  unsigned char *entry = (unsigned char *)ref->gnet.qrp.table + (hash >> 1);
+  unsigned int mask = (hash & 1) ? 0x0f : 0xf0;
 
-  int xor = 0; // The running total
-  int j   = 0; // The byte position in xor (invariant is j==(i-start)%4)
-  char character;
-  unsigned int i, product, end;
-
-  end = strlen(string);
-
-  for (i = 0; i < end; i++)
-  {
-    // Convert to lower case
-    character = string[i];
-    character = (character >= 'A' && character <= 'Z') ?
-                (character - 'A' + 'a') : character;
-
-    xor ^= character << (j << 3);
-    j = (j + 1) & 0x3;
-  }
-
-  // Map onto the range 0 - (2^bits - 1)
-
-  product = xor * A_INT;
-
-  return product >> (32 - bits);
-}
-
-int qrpInsert(int hash)
-{
-  // Stores a value in the QRP table (4 bits/entry)
-
-  // We pretend we're actually sending the patch now, so for a hop value
-  // of 1, we have 0xFF (1 - 2 (infinity)), and for infinity we have 0
-  // (2 - 2)
-
-  char *table, *entry;
-  int  odd;
-
-  if (hash % 2 == 1)
-    odd = FALSE;
-  else
-    odd = TRUE;
-
-  table = ref->gnet.qrp.table;
-
-  entry = &table[hash >> 1];
-
-  // Check whether this is already set
-
-  if (odd)
-  {
-    // We check the highest part of the byte
-
-    if ((entry[0] >> 4) != QRP_INFINITY)
-      return 0;
-
-    entry[0] = (entry[0] & 0xF) + (1 << 4);
-  }
-  else
-  {
-    if ((entry[0] & 0xF) != QRP_INFINITY)
-      return 0;
-
-    entry[0] = ((entry[0] >> 4) << 4) + 1;
-  }
-
-  /*
-  if (table[hash >> 1] != QRP_INFINITY)
+  if (*entry & mask)
     return 0;
 
-  table[hash] = 1;
-  */
-
-  ref->gnet.qrp.hits++;
-
-  if (ref->gnet.qrp.hits > ref->gnet.qrp.threshold)
-    return 1;
-  else
-    return 0;
+  *entry |= mask;
+  return ++ref->gnet.qrp.hits > ref->gnet.qrp.threshold;
 }
 
-int qrpBuildTable(int bits)
+static int qrpBuildTable(int bits)
 {
-  // Creates the main QRP table with 'bits' bits for this Gnutella node.
-  // Returns 0 if successful, 1 if the table is too dense or 2 if we
-  // run out of memory
-
-  int        returnval, cols, qrpReturn = 0;
+  int        returnval, cols, final, dense = 0;
   char       *next, *name, *folded;
   const char **colsVal;
   sqlite_vm  *vm;
 
-  // Allocate memory for the table
+  returnval = databaseQueryReport("SELECT filename FROM file", &vm);
+  if (returnval != SQLITE_OK)
+    return returnval;
 
-  if (ref->gnet.qrp.table != NULL)
-    free(ref->gnet.qrp.table);
-
-  ref->gnet.qrp.bits      = bits;
-  ref->gnet.qrp.hits      = 0;
-  ref->gnet.qrp.threshold = (double)(1 << bits) * QRP_DENSITY;
-
-  ref->gnet.qrp.table = malloc(qrpTableSize());
-
-  if (ref->gnet.qrp.table == NULL)
-    return 2;
-
-  // Set all entries to infinity
-
-  memset(ref->gnet.qrp.table, QRP_INFINITY | (QRP_INFINITY << 4),
-         qrpTableSize());
-
-  // Query the filestore database for all files (lower case)
-
-  databaseQueryReportPrintf("SELECT filename FROM file", &vm);
-
-  do
+  while ((returnval = databaseStep(vm, &cols, &colsVal, NULL)) == SQLITE_ROW)
   {
-    returnval = databaseStep(vm, &cols, &colsVal, NULL);
+    // Add each word, as other servents split searches into words
+    name   = charsetToUTF8(colsVal[0]);
+    folded = name ? charsetFold(name) : NULL;
+    free(name);
 
-    if (returnval == SQLITE_ROW)
+    if (folded == NULL)
     {
-      // Add each word, as other servents split searches into words
-
-      name   = charsetToUTF8(colsVal[0]);
-      folded = name ? charsetFold(name) : NULL;
-      free(name);
-
-      if (folded == NULL)
-      {
-        databaseFinaliseReport(vm);
-        return 2;
-      }
-
-      next = strtok(folded, CHARSET_SEPARATORS);
-
-      while (next != NULL)
-      {
-        qrpReturn = qrpInsert(qrpHash(next, bits));
-
-        if (qrpReturn == 1)
-          break;
-
-        debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "QRP: Found token %s " \
-              "(hash %d)\n", next, qrpHash(next, bits));
-
-        next = strtok(NULL, CHARSET_SEPARATORS);
-      }
-
-      free(folded);
-    }
-    else if (returnval != SQLITE_DONE)
-    {
-      // An error has occurred
-
       databaseFinaliseReport(vm);
-      return returnval;
+      return SQLITE_NOMEM;
     }
 
-  } while (returnval == SQLITE_ROW && qrpReturn != 1);
+    next = strtok(folded, CHARSET_SEPARATORS);
+    while (next != NULL)
+    {
+      dense = qrpInsert(qrpHash(next, bits));
+      if (dense)
+        break;
 
-  databaseFinaliseReport(vm);
-  return qrpReturn;
-}
+      next = strtok(NULL, CHARSET_SEPARATORS);
+    }
 
-int qrpCreateZLib(void)
-{
-  // Create a zlibbed version of the QRP table
-
-  int ret;
-  char   *newPtr;
-  uLongf outputSize;
-
-  if (ref->gnet.qrp.zlib != NULL)
-    free(ref->gnet.qrp.zlib);
-
-  // Output buffer must be 0.1% and 12 byte larger than the input
-  outputSize = (int)((double)qrpTableSize() * 1.001) + 12;
-
-  ref->gnet.qrp.zlib = malloc(outputSize);
-
-  if (ref->gnet.qrp.zlib == NULL)
-    return -4;
-
-  ret = compress(ref->gnet.qrp.zlib, &outputSize, ref->gnet.qrp.table,
-                 qrpTableSize());
-
-  if (ret == Z_OK)
-  {
-    // Successfully created the table
-
-    ref->gnet.qrp.zlibsize = outputSize;
-
-    newPtr = realloc(ref->gnet.qrp.zlib, outputSize);
-
-    if (newPtr == NULL)
-      debug(DEBUG_FILESTORE, DEBUG_WARNING, "Could not reallocate zlib " \
-            "QRP table\n");
-    else
-      ref->gnet.qrp.zlib = newPtr;
-
-    debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "QRP: Created zlibbed " \
-          "QRP table (%d bytes)\n", outputSize);
-    debugRaw(DEBUG_FILESTORE, DEBUG_DATA, ref->gnet.qrp.zlib, outputSize);
+    free(folded);
+    if (dense)
+      break;
   }
 
-  return ret;
+  final = databaseFinaliseReport(vm);
+  if (returnval != SQLITE_DONE && !dense)
+    return returnval;
+  return final;
 }
 
-int qrpCreateTable(void)
+static int qrpCreateZLib(int length)
 {
-  // Create the QRP table, incrementing the size each iteration
+  // At most 1% of the nibbles are set. Try a small buffer first.
+  uLongf capacity = length / 8, size;
+  char *patch, *smaller;
+  int ret;
 
-  int bits = QRP_MINBITS, returnval;
-
-  do
+  for (;;)
   {
-    returnval = qrpBuildTable(bits);
+    size = capacity;
+    patch = malloc(capacity);
+    if (patch == NULL)
+      return Z_MEM_ERROR;
 
-    debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "QRP: Built table (size 2^%d" \
-        "), %d hits...", ref->gnet.qrp.bits, ref->gnet.qrp.hits);
+    ret = compress((Bytef *)patch, &size, (const Bytef *)ref->gnet.qrp.table,
+                   length);
+    if (ret == Z_OK)
+      break;
 
-    switch (returnval)
-    {
-      case 0:// We'll accept this
-        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "accepting\n");
-        debug(DEBUG_FILESTORE, DEBUG_DATA, "QRP table is:\n");
-        debugRaw(DEBUG_FILESTORE, DEBUG_DATA, ref->gnet.qrp.table,
-                 qrpTableSize());
+    free(patch);
+    if (ret != Z_BUF_ERROR || capacity >= compressBound(length))
+      return ret;
+    capacity = compressBound(length);
+  }
 
-        // Create the zlibbed version of the table
-        qrpCreateZLib();
-        break;
+  smaller = realloc(patch, size);
+  ref->gnet.qrp.zlib = smaller ? smaller : patch;
+  ref->gnet.qrp.zlibsize = size;
+  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "QRP: Created patch (%d bytes)\n",
+        ref->gnet.qrp.zlibsize);
+  return Z_OK;
+}
 
-      case 1:// Over the threshold
-        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "over threshold\n");
-        break;
+static int qrpCreateTable(void)
+{
+  struct qrp *q = &ref->gnet.qrp;
+  int length, ret;
 
-      case 2:// Out of memory
-        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "out of memory!\n");
-        break;
-    }
+  free(q->zlib);
+  q->zlib = NULL;
+  q->zlibsize = 0;
 
-    bits++;
-  } while (returnval == 1 && bits <= QRP_MAXBITS);
+  for (q->bits = QRP_MINBITS; q->bits <= QRP_MAXBITS; q->bits++)
+  {
+    length = 1 << (q->bits - 1);
+    q->hits = 0;
+    q->threshold = (1 << q->bits) * QRP_DENSITY;
+    q->table = calloc(length, 1);
+    if (q->table == NULL)
+      return SQLITE_NOMEM;
 
-  return returnval;
+    ret = qrpBuildTable(q->bits);
+    if (ret == SQLITE_OK && q->hits <= q->threshold)
+      ret = qrpCreateZLib(length);
+
+    free(q->table);
+    q->table = NULL;
+    if (ret != SQLITE_OK || q->hits <= q->threshold)
+      return ret;
+  }
+
+  return SQLITE_TOOBIG;
 }
 
 void setupQRP(void)
 {
-  ref->gnet.qrp.table = NULL;
-  ref->gnet.qrp.zlib  = NULL;
+  int ret;
 
   splashText("Creating QRP table...");
-
-  // Perform a sanity check
 
   if (qrpHash("ebCklm", 13) != 3235)
     errorReport(0, "QRP hashing function corrupt");
 
-  // errorReport(0, "%d %d %d %d %d %d", qrpHash("paycheck", 19), qrpHash("astronomica", 19), qrpHash("thornley", 19), qrpHash("simple", 19), qrpHash("minds", 19), qrpHash("waterfront", 19));
-
-  // Set up the table
-
-  switch (qrpCreateTable())
-  {
-    case 0: // OK
-      break;
-
-    case 2:
-      errorReportFatal(0, "Could not create QRP table (you are too low on " \
-                       "memory - please free some more)");
-      break;
-
-    default:
-      errorReportFatal(0, "QRP error occurred, sorry");
-      break;
-  }
-}
-
-int qrpGetPatch(int connection, char **qrpTable)
-{
-  // Create a QRP patch table for this connection
-
-  int  i, length, ret;
-  char *uncompressed;
-  uLongf compressedLen;
-
-  length       = qrpTableSize();
-
-  uncompressed = malloc(length);
-  if (uncompressed == NULL)
-    return -1;
-
-  for (i = 0; i < length; i++)
-  {
-    switch (ref->gnet.qrp.table[i])
-    {
-      // The table can either be in 0x11, 0x12, 0x21 or 0x22 state
-
-      case 0x11: // Both bits are set
-        uncompressed[i] = 0xFF;
-        break;
-
-      case 0x12: // First bit set
-        uncompressed[i] = 0xF0;
-        break;
-
-      case 0x21: // Second bit set
-        uncompressed[i] = 0x0F;
-        break;
-
-      case 0x22: // Both bits unset
-        uncompressed[i] = 0x00;
-        break;
-    }
-  }
-
-  debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Created QRP table to send " \
-        "down connection %d\n", connection);
-  debugRaw(DEBUG_FILESTORE, DEBUG_DATA, uncompressed, length);
-
-  // Compress the table
-
-  compressedLen = (int)((double)length * 1.001) + 12;
-  *qrpTable = malloc(compressedLen);
-
-  if (*qrpTable == NULL)
-  {
-    free(uncompressed);
-    return -2;
-  }
-
-  ret = compress(*qrpTable, &compressedLen, uncompressed, qrpTableSize());
-
-  free(uncompressed);
-
-  if (ret == Z_OK)
-  {
-    // Successfully created the table
-
-    debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "QRP: Created zlibbed " \
-          "QRP table (%d bytes)\n", compressedLen);
-    debugRaw(DEBUG_FILESTORE, DEBUG_DATA, *qrpTable, compressedLen);
-
-    return compressedLen;
-  }
-
-  debug(DEBUG_FILESTORE, DEBUG_WARNING, "QRP: Could not compress QRP " \
-        "table (return code %d)\n", ret);
-
-  free(*qrpTable);
-
-  return -3;
+  ret = qrpCreateTable();
+  if (ret < 0)
+    errorReport(0, "Could not compress QRP table (error %d)", ret);
+  else if (ret == SQLITE_NOMEM)
+    errorReportFatal(0, "Could not create QRP table (you are too low on " \
+                     "memory - please free some more)");
+  else if (ret != 0)
+    errorReportFatal(0, "Could not create QRP table (error %d)", ret);
 }
 
 #endif

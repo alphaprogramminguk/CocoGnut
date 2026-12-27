@@ -25,7 +25,6 @@
 #include "debug.h"
 #include "database.h"
 #include "qrp.h"
-#include "hash.h"
 
 struct reference *ref;
 
@@ -155,7 +154,6 @@ void setup(icon_handle baricon)
     // Load in database files
     #ifdef ENABLE_DATABASE
       setupDatabase();
-      setupHash();
     #endif
     #ifdef ENABLE_FILESTORE
       setupFilestore();

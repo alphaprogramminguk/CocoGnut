@@ -36,6 +36,12 @@ sed -En '/^#define (MAX_LINE |MAX_GNETS |MAX_ULTRAPEERS |PRIORITY_GNETS |SEARCH_
 sed -En '/^enum \{ TLS_DRAIN/p; /^(static )?(void|int) (sendFail|sendInit|gnetHandshakeSuccessful|sendOK|newConnection|cazEgg|notImplemented|httpHasWord|httpVersionHeader|analyseHTTPHeader|firstLine|gnetHeader|gnetHeadersFinished|processHeader|stillConnected|lostConnection|pollLine|roomForPeer|pollUpgrade|connectionPoll|allowIncoming|decodeLine|sendQueued|sendData|sendMessage|getHostname)\(/,/^}/p' "$app"/c/{gnet_con_init,gnet_main} > "$work/gnet-code.h"
 gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_gnet_tls.c" "$work"/{wire,netstream}.c "$work"/*.o -o "$work/test_gnet_tls"
 "$work/test_gnet_tls"
+sed -En '/^#define DESCRIPTOR_QRP /p; /^struct qrp$/,/^ *};/p' "$app/h/cocognut" > "$work/qrp-types.h"
+cat "$app/h/qrp" > "$work/qrp-code.h"
+sed '/^#include/d' "$app/c/qrp" >> "$work/qrp-code.h"
+sed -En '/^#define QRP_FRAGMENT /p; /^void sendQRPTable\(/,/^}/p' "$app/c/gnet_route" >> "$work/qrp-code.h"
+gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_qrp.c" "$work"/{charset,wire}.c "$work"/*.o -o "$work/test_qrp"
+"$work/test_qrp"
 for n in bandwidth options resultview; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" "$work/$n.c" -o "$work/test_$n"
   "$work/test_$n"
@@ -49,7 +55,9 @@ for n in poll ranges upload; do
   gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_$n.c" "$work"/{ranges,bandwidth,wire,pieces,thex,tth}.c "$work"/*.o -o "$work/test_$n"
   "$work/test_$n"
 done
-for n in layout bg_file diagnostics peer_tls; do
+sed -En '/^#define MAX_FILESIZE /p; /^  struct fileHash$/,/^ *};/p' "$app/h/cocognut" > "$work/hash-types.h"
+sed -En '/^#define HASH_/p; /^void (hashStart|hashSecondPoll)\(/,/^}/p' "$app/c/hash" > "$work/hash-code.h"
+for n in layout bg_file diagnostics peer_tls hash; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" -o "$work/test_$n"
   "$work/test_$n"
 done

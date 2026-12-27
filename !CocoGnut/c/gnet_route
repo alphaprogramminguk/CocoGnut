@@ -457,21 +457,14 @@ void sendQRPTable(int num)
   // queries that we may be able to answer
 
   int               length, part, parts, size;
-  char              *table;
+  const char        *table = ref->gnet.qrp.zlib;
   static char       packet[WIRE_HEADER + 5 + QRP_FRAGMENT];
   struct wireWriter w;
   struct gnet_id    id;
 
-  length = qrpGetPatch(num, &table);
-
-  if (length < 0)
-  {
-    // Could not allocate memory or compress the table
-
-    debug(DEBUG_GNET, DEBUG_WARNING, "Could not send QRP table (%d)\n",
-          length);
+  length = ref->gnet.qrp.zlibsize;
+  if (table == NULL || length <= 0)
     return;
-  }
 
   // RESET message: table length, and value for infinity
 
@@ -505,7 +498,5 @@ void sendQRPTable(int num)
     wireWriteBytes(&w, table + part * QRP_FRAGMENT, size);
     sendMessage(num, &w);
   }
-
-  free(table);
 }
 #endif

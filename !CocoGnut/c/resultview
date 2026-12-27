@@ -5,6 +5,23 @@
 #include <limits.h>
 #include "resultview.h"
 
+// Keep the two read-only names together, storing identical text just once.
+void resultNames(struct result *r, const char *name, const char *local)
+{
+  size_t length = strlen(name) + 1;
+  size_t extra = strcmp(name, local) ? strlen(local) + 1 : 0;
+  r->filename = malloc(length + extra);
+  if (!r->filename)
+    return;
+  memcpy(r->filename, name, length);
+  r->localname = r->filename;
+  if (extra)
+  {
+    r->localname += length;
+    memcpy(r->localname, local, extra);
+  }
+}
+
 // Find the group during duplicate detection. No hash means a standalone row.
 int resultGroup(const struct result *hits, int n, const struct wireHits *host,
                 const struct wireHit *hit)

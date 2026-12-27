@@ -814,7 +814,7 @@ struct coreTable
   {
     struct gnet_id   id;
     short            type;
-    int              port;
+    unsigned short   port;
     int              ip;
 
     struct coreTable *left;  // Pointer to left  tree
@@ -973,7 +973,6 @@ struct filerAction
       int           id;          // ID of the file we're hashing
       int           file;        // The file's file handle, or 0
       unsigned int  position;    // How far we are
-      int           bytes;       // Number of bytes to read each poll
       unsigned char *buf;        // Buffer to use
       SHA1_CTX      context; // Current SHA1 context
     };

@@ -22,7 +22,7 @@ if [ ! -d "$sdk" ]; then
     perl source/Configure riscos --cross-compile-prefix=arm-unknown-riscos- \
       --prefix=/openssl --libdir=lib --openssldir=/etc/ssl \
       --with-rand-seed=devrandom no-shared no-pic no-asm no-dso no-module \
-      no-async no-tests no-apps no-docs no-quic -O2 -std=gnu99
+      no-async no-tests no-apps no-docs no-quic no-err no-filenames -O2 -std=gnu99
     if grep -q '^LIB_CFLAGS=.*-fPIC' Makefile; then
       echo 'Unexpected PIC in static OpenSSL build' >&2
       exit 1

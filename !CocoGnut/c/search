@@ -18,6 +18,11 @@
 #include "choices.h"
 #include "options.h"
 #include "database.h"
+#include <limits.h>
+
+#if MAX_RESULTS > SHRT_MAX
+#error Search result indices and counts need widening
+#endif
 
 static struct resultFilter filter = { "", "", 0, -1, -1 };
 static int rows[MAX_RESULTS], rowCount, statusDirty;
@@ -188,20 +193,11 @@ static int startSearch(char *searchtext, int external)
 
   strcpy(search->searchtext, searchtext);
 
-  search->array = calloc(SEARCH_DEFAULT, sizeof(struct result));
-
-  if (search->array == NULL)
-  {
-    free(search->searchtext);
-
-    errorReport(0, "Could not start new search - out of memory (2)");
-    return FALSE;
-  }
-
+  search->array     = NULL;
   search->magnet    = wanted;
   search->sort      = 0;
   search->results   = 0;
-  search->arraysize = SEARCH_DEFAULT;
+  search->arraysize = 0;
   search->windowpos = 0;
 
   // Check whether we will need to redisplay this menu (if it's presently
@@ -313,7 +309,8 @@ static int processQueryHit(int searchnum, const struct wireHits *hits,
 {
   struct search *search;
   struct result *result;
-  int group;
+  char *local;
+  int group, lost;
 
   search = &ref->gnet.search[searchnum];
 
@@ -329,27 +326,32 @@ static int processQueryHit(int searchnum, const struct wireHits *hits,
 
   if (search->results >= search->arraysize)
   {
-    if (!vectorExtend(search->array, sizeof(search->array[0]),
-                      &search->arraysize, (int *)&search->array))
+    int capacity = search->arraysize ? search->arraysize * 2 : SEARCH_DEFAULT;
+    if (capacity > MAX_RESULTS)
+      capacity = MAX_RESULTS;
+    result = realloc(search->array, capacity * sizeof(*result));
+    if (!result)
     {
       debug(DEBUG_GNET, DEBUG_FAIL, "Out of memory for search results\n");
       return FALSE;
     }
+    search->array = result;
+    search->arraysize = capacity;
   }
 
   result = &search->array[search->results];
   memset(result, 0, sizeof(*result));
 
   result->group = group;
-  result->filename  = strdup(hit->name);
-  result->localname = charsetToLocal(hit->name, NULL);
-  result->fontname  = nameForFont(hit->name);
-
-  if (result->filename == NULL || result->localname == NULL)
-  {
-    clearIndividualResult(result);
+  local = charsetToLocal(hit->name, &lost);
+  if (!local)
     return FALSE;
-  }
+  resultNames(result, hit->name, local);
+  free(local);
+  if (!result->filename)
+    return FALSE;
+  if (lost)
+    result->fontname = nameForFont(hit->name);
 
   getHostname(hits->ip, result->iptext);
 
@@ -357,11 +359,9 @@ static int processQueryHit(int searchnum, const struct wireHits *hits,
   result->size      = hit->size;
   result->ip        = hits->ip;
   result->port      = hits->port;
-  result->speed     = hits->speed;
   result->serventid = hits->servent;
   result->root = search->magnet.root.present ? search->magnet.root : hit->root;
   strcpy(result->sha1,   hit->sha1);
-  strcpy(result->vendor, hits->vendor);
 
   // We cannot connect to a host with a local address, but it may be able to
   // connect to us
@@ -459,7 +459,6 @@ int queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
 void clearIndividualResult(struct result *result)
 {
   free(result->filename);
-  free(result->localname);
   free(result->fontname);
 }
 
@@ -607,7 +606,9 @@ void searchClearCurrent(void)
   result = search->array;
   for (i = 0; i < search->results; i++)
     clearIndividualResult(&result[i]);
-  // Reuse the allocated vector; clearing cannot fail for lack of memory.
+  free(result);
+  search->array = NULL;
+  search->arraysize = 0;
   search->results = 0;
   search->windowpos = 0;
   showSearch(searchnum);
@@ -743,9 +744,9 @@ static void statusLabel(struct result *r)
 {
   const char *status = fileStatus(r);
   if (*status && r->info[0] != '-')
-    sprintf(r->statusLabel, "%s %s", status, r->info);
+    snprintf(r->statusLabel, sizeof(r->statusLabel), "%s %s", status, r->info);
   else
-    strcpy(r->statusLabel, *status ? status : r->info);
+    snprintf(r->statusLabel, sizeof(r->statusLabel), "%s", *status ? status : r->info);
 }
 
 void searchLabels(struct result *r)
@@ -754,9 +755,9 @@ void searchLabels(struct result *r)
   if (abs(s->sort) != 4)
     statusLabel(r);
   if (r->count > 1 && !s->array[r->group].expanded)
-    sprintf(r->hostLabel, "+ %d sources", r->count);
+    snprintf(r->hostLabel, sizeof(r->hostLabel), "+ %d sources", r->count);
   else
-    sprintf(r->hostLabel, "%s%s", r->count > 1 ? "-" : "", r->iptext);
+    snprintf(r->hostLabel, sizeof(r->hostLabel), "%s%s", r->count > 1 ? "-" : "", r->iptext);
 }
 
 static window_handle filterWindow = -1;

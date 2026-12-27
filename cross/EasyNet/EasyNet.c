@@ -21,8 +21,8 @@
 
 /* CocoGnut itself refuses to track more than 255 sockets */
 #define MAX_ENTRIES 256
-/* A peer that never sends an LF must not eat all our memory */
-#define MAX_LINE 65536
+/* No caller accepts a longer line, including its LF. */
+#define MAX_LINE 8192
 #define MAX_TLS 64
 #define MAX_HANDSHAKES 16
 #define MAX_WRITE 16384

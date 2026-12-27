@@ -26,6 +26,7 @@ Set CocoGnut$DebugLevel 170
 Set CocoGnut$DebugFlags 65535
 Set CocoGnut$DebugReport 50
 
-Wimpslot -min 24576k -max 24576k
+| UnixLib grows the task slot as needed.
+Wimpslot -min 6144k -max 6144k
 | Do not substitute command arguments here. AcornURI uses a Wimp message.
 Run <CocoGnut$Dir>.!RunImage

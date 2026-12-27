@@ -8,8 +8,10 @@ emulator, but not yet on real hardware such as a Raspberry Pi.
 
 ## Running it
 
-CocoGnut needs RISC OS 3.50 or later, 24MB of free memory, SharedUnixLibrary, CryptRandom and
-MimeMap (and CallASWI before RISC OS 3.70) in `!System`. Build it, copy the
+CocoGnut starts with a 6 MiB Wimp slot. Leave memory free for UnixLib to grow
+the slot as searches, connections and transfers need it. The slot can stay
+larger until you quit. You need RISC OS 3.50 or later, SharedUnixLibrary,
+CryptRandom and MimeMap (and CallASWI before RISC OS 3.70) in `!System`. Build it, copy the
 resulting `!RunImage,ff8` into `!CocoGnut`, and copy `!CocoGnut` to the RISC OS
 machine by a route that turns the `,xxx` suffixes into filetypes. The manual is
 in `!CocoGnut/Manual`.
@@ -27,7 +29,8 @@ This downloads DeskLib, SQLite 2.8, zlib and OpenSSL 3.5.10 and builds with
 GCCSDK GCC 4.7. The first build compiles OpenSSL from checksum-verified source
 using the UnixLib patch and target in `cross/openssl`. It caches the static,
 non-PIC libraries and headers in `openssl-3.5.10-static` in the work directory.
-Remove that directory to rebuild them after changing the port. The
+Remove that directory to rebuild them after changing the port or to pick up
+the smaller build without unused OpenSSL error strings and source paths. The
 result is `!RunImage,ff8` in the work directory, which is
 `~/.cache/cocognut-build` unless you name another.
 

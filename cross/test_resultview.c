@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "resultview.h"
 
@@ -30,6 +31,14 @@ int main(void)
 {
   long long size;
   int i, j;
+  assert(resultRows(NULL, 0, &filter, 1, 1, rows) == 0);
+  resultNames(r, "same", "same");
+  assert(r->filename && r->filename == r->localname && !strcmp(r->filename, "same"));
+  free(r->filename);
+  resultNames(r, "caf\xc3\xa9", "caf\xe9");
+  assert(r->filename && !strcmp(r->filename, "caf\xc3\xa9"));
+  assert(!strcmp(r->localname, "caf\xe9"));
+  free(r->filename);
   add(0, "Zoo.mp3", "A", 50);
   add(1, "Apple", "A", 40000000000LL);
   add(2, "Bird.MP3", "A", 50);
@@ -78,6 +87,11 @@ int main(void)
     for (i = 0; i < n; i++)
       assert(r[rows[i]].row == i);
   }
+  filter = (struct resultFilter){ "", "", 0, -1, 0 };
+  for (i = 0; i < 5000; i++)
+    r[i].group = 0;
+  assert(resultRows(r, 5000, &filter, 1, 0, rows) == 5000);
+  assert(r[0].count == 5000 && r[4999].row == 4999);
   assert(resultSize("", &size, -1) && size == -1);
   assert(resultSize("9223372036854775807", &size, 0) && size == LLONG_MAX);
   assert(!resultSize("9223372036854775808", &size, 0));

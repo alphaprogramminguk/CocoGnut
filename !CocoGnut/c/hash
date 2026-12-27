@@ -10,6 +10,9 @@
 
 #ifdef ENABLE_DATABASE
 
+#define HASH_CHUNK (32 * 1024)
+#define HASH_POLL_BYTES (1024 * 1024)
+
 void hashScanAndStart(void)
 {
   // Checks for entries in the filestore that need to have their files
@@ -35,6 +38,13 @@ void hashScanAndStart(void)
     hashDir = atoi(dbReturn[1]);
 
     hashFilename = malloc(strlen(dbReturn[2]) + 1);
+    if (!hashFilename)
+    {
+      databaseFinaliseReport(vm);
+      ref->gui.fileHash.id = -1;
+      errorReport(0, "Not enough memory for hash filename");
+      return;
+    }
     strcpy(hashFilename, dbReturn[2]);
 
     // ...and now the directory details
@@ -50,6 +60,14 @@ void hashScanAndStart(void)
     {
       hashFullFilename = malloc(strlen(hashFilename) + 2 +
                                 strlen(dbReturn[0]));
+      if (!hashFullFilename)
+      {
+        databaseFinaliseReport(vm);
+        free(hashFilename);
+        ref->gui.fileHash.id = -1;
+        errorReport(0, "Not enough memory for hash filename");
+        return;
+      }
 
       sprintf(hashFullFilename, "%s.%s", dbReturn[0], hashFilename);
 
@@ -116,11 +134,11 @@ void hashStart(int ID, char *filename)
 
   SHA1Init(&ref->gui.fileHash.context);
 
-  ref->gui.fileHash.buf = malloc(ref->gui.fileHash.bytes);
+  ref->gui.fileHash.buf = malloc(HASH_CHUNK);
 
   if (ref->gui.fileHash.buf == NULL)
   {
-    debug(DEBUG_WARNING, DEBUG_FILESTORE, "Could not allocate memory " \
+    debug(DEBUG_FILESTORE, DEBUG_WARNING, "Could not allocate memory " \
           "for hashing buffer\n");
   }
 }
@@ -180,9 +198,9 @@ void hashSecondPoll(void)
 {
   // Called every second to continue hashing on any files
 
-  int             time;
+  unsigned int    start;
   static int      lighton = 1;
-  int             read;
+  int             total = 0;
   struct fileHash *fileHash;
 
   fileHash = &ref->gui.fileHash;
@@ -193,83 +211,35 @@ void hashSecondPoll(void)
     return;
   }
 
-  time = Time_Monotonic();
-  read = bigRead(fileHash->file, fileHash->buf, fileHash->bytes,
-                 fileHash->position);
-
-  if (read < 0)
+  start = Time_Monotonic();
+  do
   {
-    hashFinished(FALSE);
-    return;
-  }
+    unsigned int remaining = MAX_FILESIZE - fileHash->position;
+    // Allow one byte beyond the limit to distinguish EOF from an oversized file.
+    int length = remaining < HASH_CHUNK ? (int)remaining + 1 : HASH_CHUNK;
+    int read = bigRead(fileHash->file, fileHash->buf, length, fileHash->position);
 
-  SHA1Update(&fileHash->context, fileHash->buf, read);
-  fileHash->position += read;
-  time = Time_Monotonic() - time;
-
-  debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "Hash: Read %d bytes, ", read);
-
-  if (read != fileHash->bytes)
-  {
-    hashFinished(TRUE); // The end of the file
-  }
-  else
-  {
-    // We've managed to read in a full chunk. Ensure we're not using too
-    // much poll time. We want to use between 5 and 10 cs
-
-    debug(DEBUG_FILESTORE, DEBUG_WORKINGS, "time taken is %d cs\n", time);
-
-    if (time < 5 && fileHash->bytes <= 512*1024)
+    if (read < 0 || read > length || (unsigned int)read > remaining)
     {
-      // Double the buffer if it's less than 2MB
-
-      fileHash->bytes = fileHash->bytes << 1;
-
-      free(fileHash->buf);
-      fileHash->buf = malloc(fileHash->bytes);
-
-      if (fileHash->buf == NULL)
-      {
-        debug(DEBUG_FILESTORE, DEBUG_WARNING, "Hash: Could not double " \
-              "buffer\n");
-        hashFinished(FALSE);
-      }
-      else
-        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Buffer doubled to %d " \
-              "bytes\n", fileHash->bytes);
+      hashFinished(FALSE);
+      return;
     }
-    else if (time > 10 && fileHash->bytes >= 64*1024)
+
+    SHA1Update(&fileHash->context, fileHash->buf, read);
+    fileHash->position += read;
+    total += read;
+    if (read < length)
     {
-      // Half the buffer if it's more than 64KB
-
-      fileHash->bytes = fileHash->bytes >> 1;
-
-      free(fileHash->buf);
-      fileHash->buf = malloc(fileHash->bytes);
-
-      if (fileHash->buf == NULL)
-      {
-        debug(DEBUG_FILESTORE, DEBUG_WARNING, "Hash: Could not half " \
-              "buffer\n");
-        hashFinished(FALSE);
-      }
-      else
-        debug(DEBUG_FILESTORE, DEBUG_AUTOACTION, "Buffer halved to " \
-              "%d bytes\n", fileHash->bytes);
+      hashFinished(TRUE); // May start another file; leave it for the next poll.
+      break;
     }
   }
+  while (total < HASH_POLL_BYTES && Time_Monotonic() - start < 5);
 
   // Update GUI status icon
 
   updateStatusIconShare(lighton);
   lighton = !lighton;
-}
-
-void setupHash(void)
-{
-  // Initial buffer size = 128 KB
-  ref->gui.fileHash.bytes = 128 * 1024;
 }
 
 #endif

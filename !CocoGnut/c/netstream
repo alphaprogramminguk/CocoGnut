@@ -9,13 +9,17 @@
 
 #define CHUNK 4096
 
-static int makeRoom(unsigned char **buffer, int *size, int needed)
+static int makeRoom(unsigned char **buffer, int *size, int needed, int limit)
 {
   unsigned char *bigger;
   int           newSize = *size ? *size : CHUNK;
 
+  if (needed > limit)
+    return 0;
   while (newSize < needed)
     newSize *= 2;
+  if (newSize > limit)
+    newSize = limit;
 
   if (newSize == *size)
     return 1;
@@ -62,8 +66,11 @@ int streamDeflate(struct netStream *s)
 {
   s->deflater = calloc(1, sizeof(z_stream));
 
+  // Use 64 KiB of working buffers rather than 256 KiB per outgoing stream.
+  // Incoming peers can still use the full 32 KiB history window.
   if (s->deflater != NULL &&
-      deflateInit(s->deflater, Z_DEFAULT_COMPRESSION) != Z_OK)
+      deflateInit2(s->deflater, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 13, 6,
+                   Z_DEFAULT_STRATEGY) != Z_OK)
   {
     free(s->deflater);
     s->deflater = NULL;
@@ -86,7 +93,7 @@ static int moreInput(struct netStream *s, int needed)
 
   int space, got, result;
 
-  if (!makeRoom(&s->in, &s->inSize, needed))
+  if (!makeRoom(&s->in, &s->inSize, needed, WIRE_HEADER + WIRE_MAX_PAYLOAD))
     return -1;
 
   space = needed - s->inLength;
@@ -176,7 +183,7 @@ int streamQueue(struct netStream *s, const void *data, int length)
 
   if (s->deflater == NULL)
   {
-    if (!makeRoom(&s->out, &s->outSize, s->outLength + length))
+    if (!makeRoom(&s->out, &s->outSize, s->outLength + length, STREAM_MAX_QUEUE))
       return 0;
 
     memcpy(s->out + s->outLength, data, length);
@@ -191,7 +198,8 @@ int streamQueue(struct netStream *s, const void *data, int length)
 
   do
   {
-    if (!makeRoom(&s->out, &s->outSize, s->outLength + CHUNK))
+    // Incompressible data can expand slightly past the input queue limit.
+    if (!makeRoom(&s->out, &s->outSize, s->outLength + CHUNK, 2 * STREAM_MAX_QUEUE))
       return 0;
 
     s->deflater->next_out  = s->out + s->outLength;

@@ -23,7 +23,7 @@
 
     <h2 id="start">Quick start</h2>
     <ol>
-      <li>You need RISC OS 3.50 or later, 24MB free memory and an internet connection. Check that <code>!System</code> has SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.</li>
+      <li>You need RISC OS 3.50 or later and an internet connection. CocoGnut starts with a 6MB task slot. Leave extra memory free for searches and transfers. The slot can grow as you work and stay larger until you quit. Check that <code>!System</code> has SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.</li>
       <li>Double-click on <code>!CocoGnut</code>. The first time, it opens its configuration as a text file. The defaults suit most people, so just save it.</li>
       <li>Double-click on <code>!CocoGnut</code> again. Its icon appears on the icon bar.</li>
       <li>Click on the icon to open the main window. CocoGnut looks for other computers and connects to them, which can take a few minutes. The leaf at the bottom left stops flashing once there are enough connections.</li>

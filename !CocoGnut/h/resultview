@@ -8,26 +8,25 @@
 struct result
   {
     char   *filename;           // The filename as it was sent (UTF-8)
-    char   *localname;          // The same in our alphabet, to display
+    char   *localname;          // Display name, within filename's allocation
     char   *fontname;           // For the UTF-8 font if that shows more, or NULL
     int    index;               // The index on the host
     long long size;             // File size in bytes
     int    ip;                  // IP address in host byte order
     int    port;                // Port number
+    struct tthRoot root;
+    short  group;               // First hit for this hash and size
+    short  first, next, count, row; // Scratch indices for the current view
     char   selected;            // Whether it is selected (GUI only)
-    int    speed;               // Speeds (not regularly used)
     char   info[3];             // P for push, B for busy
-    char   vendor[5];           // 4 byte vendor string (plus NULL)
     char   flagPush;            // Whether the servent is Push only
     char   flagBusy;            // Whether the servent is Busy
     char   iptext[16];          // A textual representation of the IP
     struct gnet_id serventid;   // 16 byte Gnutella UID
     char   sha1[WIRE_SHA1];     // Hash of the file, or ""
-    struct tthRoot root;
-    int group;                 // First hit for this hash and size
-    int first, next, count, row; // Scratch indices for the current view
     char expanded;
-    char hostLabel[32], statusLabel[32], sprite[24];
+    // "-255.255.255.255", "Downloading PB", "Ssmall_fff;F07" plus NUL
+    char hostLabel[17], statusLabel[16], sprite[16];
   };
 
 struct resultFilter
@@ -37,6 +36,7 @@ struct resultFilter
     int available;
   };
 
+extern void resultNames(struct result *r, const char *name, const char *local);
 extern int resultGroup(const struct result *hits, int n, const struct wireHits *host,
                        const struct wireHit *hit);
 extern int resultRows(struct result *hits, int n, const struct resultFilter *filter,

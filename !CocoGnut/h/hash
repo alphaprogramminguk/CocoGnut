@@ -2,4 +2,3 @@ extern void hashScanAndStart(void);
 extern void hashStart(int ID, char *filename);
 extern void hashFinished(int success);
 extern void hashSecondPoll(void);
-extern void setupHash(void);
