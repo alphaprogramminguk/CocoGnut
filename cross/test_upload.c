@@ -49,6 +49,8 @@ static unsigned int Time_Monotonic(void) { return now; }
 #define checkWindowHeight(...) abort()
 #define streamFree(...) abort()
 #define downloadDecodeBinary(...) abort()
+#define transferPartLost(...) (abort(), 0)
+#define downloadNextPart(...) (abort(), 0)
 #define HTTPError(...) abort()
 #define charsetToUTF8(name) strdup(name)
 #define convertFilenameROS(name, dest, mode) strcpy(dest, name)

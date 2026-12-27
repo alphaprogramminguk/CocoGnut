@@ -103,7 +103,7 @@ void desktopStatus(int num)
   int active, known;
   unsigned int rate, seconds, percent;
   if (d->status != STATUS_CONNECTED || d->queued || d->preparing || !d->size ||
-      (!d->ranges && (d->socket < 0 || !d->accepted)))
+      (!d->ranges && (d->socket < 0 || (!d->accepted && d->started > d->received))))
   {
     strcpy(desktopHosts[num], d->iptext);
     strcpy(desktopInfo[num], d->info);

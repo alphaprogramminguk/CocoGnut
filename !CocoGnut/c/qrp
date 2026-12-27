@@ -164,6 +164,9 @@ void setupQRP(void)
   ret = qrpCreateTable();
   if (ret < 0)
     errorReport(0, "Could not compress QRP table (error %d)", ret);
+  else if (ret != 0 && ref->gnet.settings.setup)
+    errorReport(0, "Searches may not find your files until you restart " \
+                "CocoGnut (error %d)", ret);
   else if (ret == SQLITE_NOMEM)
     errorReportFatal(0, "Could not create QRP table (you are too low on " \
                      "memory - please free some more)");

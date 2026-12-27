@@ -1,5 +1,8 @@
+#define QRP_SENT 0x70000000 // Never due again, unless what we share changes
+
 extern void queryQueueUpdateNextTime(int num);
 extern void queryQueueCheck(int num);
 extern void queryQueueAdd(int searchnum);
 extern void queryQueueNewConnection(int connection);
 extern void queryQueueSearchRemoved(int searchnum);
+extern void queryQueueShared(void);

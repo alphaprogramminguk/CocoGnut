@@ -11,6 +11,11 @@
 #include "gnet_route.h"
 #include "database.h"
 #include "hash.h"
+#include "bg_file.h"
+#include "options.h"
+#include "layout.h"
+#include "qrp.h"
+#include "queryqueue.h"
 #include "gnet_main.h"
 #include "stats.h"
 #include "gui_main.h"
@@ -515,6 +520,116 @@ void setupFilestore(void)
   // Update status icon
 
   updateStatusIconShare(0);
+}
+
+static int filestoreInside(const char *path, const char *folder)
+{
+  int length = strlen(folder);
+
+  return !strncasecmp(path, folder, length) &&
+         (path[length] == 0 || path[length] == '.');
+}
+
+static int filestoreOverlaps(const char *path, const char *folder)
+{
+  // Whether either of these is, or is inside, the other. Choices can use
+  // names such as <CocoGnut$Dir>.^.Complete
+
+  char *full = fullPath(folder);
+  int  overlaps;
+
+  if (full != NULL)
+    folder = full;
+
+  overlaps = filestoreInside(path, folder) || filestoreInside(folder, path);
+
+  free(full);
+  return overlaps;
+}
+
+void filestoreShare(const char *folder)
+{
+  // Starts sharing a folder which has been dropped on us, and remembers it
+
+  int      i, dirs = ref->gnet.settings.dirs;
+  filing_objtype type;
+  char     *path = fullPath(folder), *copy = NULL;
+  os_error question;
+
+  if (path == NULL || strlen(path) > 211 ||
+      Filing_ReadCatalogue(path, &type, NULL, NULL, NULL, NULL, NULL) ||
+      type != filing_DIRECTORY)
+  {
+    errorReport(0, "This folder could not be read, or its name is too long.");
+    free(path);
+    return;
+  }
+
+  if (dirs >= FILESTORE_DIR_DEFAULT)
+  {
+    errorReport(0, "CocoGnut can share up to %d folders. Put this one inside " \
+                "a folder that you already share.", FILESTORE_DIR_DEFAULT);
+    free(path);
+    return;
+  }
+
+  if (filestoreOverlaps(path, ref->gnet.settings.dir_download))
+  {
+    errorReport(0, "This folder cannot be shared because it is, contains or " \
+                "is inside the one for unfinished downloads.");
+    free(path);
+    return;
+  }
+
+  for (i = 0; i < dirs; i++)
+  {
+    if (filestoreOverlaps(path, ref->gnet.settings.dir_shared[i].location))
+    {
+      errorReport(0, "This folder is already shared, or is inside or " \
+                  "contains one that is.");
+      free(path);
+      return;
+    }
+  }
+
+  question.errnum = 0;
+  snprintf(question.errmess, sizeof(question.errmess),
+           "Let anyone download everything in %s?", path);
+
+  if (Wimp_ReportErrorR(&question, 7, event_taskname) != 1)
+  {
+    free(path);
+    return;
+  }
+
+  copy = strdup(path);
+
+  if (copy == NULL || !optionsShare(path))
+  {
+    errorReport(0, "Could not save this in your Choices, so the folder is " \
+                "not shared.");
+    free(copy);
+    free(path);
+    return;
+  }
+
+  ref->gnet.config.dir_shared[dirs].location   = copy;
+  ref->gnet.settings.dir_shared[dirs].location = path;
+  ref->gnet.settings.dirs++;
+
+  // The periodic transaction is already open, so this needs none
+
+  Hourglass_On();
+  filestoreScanDir(path);
+  setupQRP();
+  queryQueueShared();
+  Hourglass_Off();
+
+  if (ref->gui.fileHash.id == -1)
+    hashScanAndStart();
+
+  updateStatusIconShare(0);
+  layoutShared();
 }
 
                         //////////////////////////////

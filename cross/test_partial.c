@@ -29,8 +29,9 @@ struct options options = { .timeout = 5, .tiger = 1 };
 static struct {
   struct {
     struct download download[MAX_DOWNLOADS];
-    struct { char *dir_complete; int dl_max, dl_maxsingle, dl_sources, retry_eof; } settings;
+    struct { char *dir_complete; int dl_max, dl_maxsingle, dl_sources, retry_eof, retry_503, retry_error; } settings;
     struct { char *dir_download; } config;
+    struct upload upload[1];
     struct { int results; struct result *array; } search[1];
     int searches, dl_trying, dl_stopped, dl_queued, downloads;
   } gnet;
@@ -115,14 +116,67 @@ static void *move(const char *from, const char *to)
   return NULL;
 }
 
-int socketConnectToAddr(int ip, int port) { (void)ip; (void)port; return 9; }
+/* A host that sends at most so much of the file in each reply. */
+static struct {
+  unsigned int most, at, end;
+  const char *status, *connection;
+  int claim, requests, connections, line, vanish, gone;
+} host;
+
+int socketConnectToAddr(int ip, int port)
+{
+  (void)ip; (void)port;
+  host.connections++;
+  host.gone = 0;
+  return 9;
+}
 void closeSocket(int socket) { (void)socket; }
-int socketSendData(int s, void *b, int n) { (void)s; (void)b; (void)n; abort(); }
-int socketReadData(int s, void *b, int n) { (void)s; (void)b; (void)n; abort(); }
-int socketClosed(int s) { (void)s; abort(); }
+int socketSendData(int s, void *b, int n)
+{
+  char text[2048], *range;
+  assert(s == 9 && n < (int)sizeof(text));
+  memcpy(text, b, n);
+  text[n] = 0;
+  assert(strstr(text, "\r\nConnection: Keep-Alive\r\n"));
+  range = strstr(text, "\r\nRange: bytes=");
+  host.at = range ? strtoul(range + 15, NULL, 10) : 0;
+  host.end = SIZE - host.at > host.most ? host.at + host.most : SIZE;
+  host.line = 0;
+  host.requests++;
+  if (host.vanish && host.requests > 1)
+    host.gone = 1;
+  return n;
+}
+int socketReadData(int s, void *b, int n)
+{
+  assert(s == 9 && n > 0);
+  if (host.at == host.end)
+    return 0;
+  if ((unsigned int)n > host.end - host.at)
+    n = host.end - host.at;
+  memcpy(b, sample + host.at, n);
+  host.at += n;
+  return n;
+}
+int socketClosed(int s) { (void)s; return host.gone; }
 int socketCheckState(int s) { (void)s; abort(); }
 int socketReadLine(int s, void *b, int c, char e, int *t, int *n)
-{ (void)s; (void)b; (void)c; (void)e; (void)t; (void)n; abort(); }
+{
+  assert(s == 9 && e == 1);
+  *t = !host.gone;
+  *n = 0;
+  if (host.gone)
+    return 0;
+  switch (host.line++) {
+    case 0: snprintf(b, c, "%s 206 Partial Content\r", host.status); break;
+    case 1: snprintf(b, c, "Content-Length: %u\r", host.end - host.at + host.claim); break;
+    case 2: snprintf(b, c, "Content-Range: bytes %u-%u/%u\r", host.at, host.end - 1, SIZE); break;
+    case 3: snprintf(b, c, "%s\r", host.connection); break;
+    default: strcpy(b, "\r");
+  }
+  *n = strlen(b) + 1;
+  return 0;
+}
 
 typedef struct {
   struct { int size, sender, action; } header;
@@ -220,6 +274,34 @@ static void transferCloseConnection(int num, char *reason, int retry, int type)
   lost++;
   downloadCloseConnection(num, reason, retry);
 }
+void copyText(char *out, int size, const char *text) { snprintf(out, size, "%s", text); }
+static void processHeader(int num, char *line, int type)
+{
+  char *data = strchr(line, ':');
+  void downloadReplyReceived(int num, char *line);
+  void downloadHeader(int num, const char *header, const char *data);
+  void downloadHeadersReceived(int num);
+  assert(type == ICON_DOWNLOADS);
+  if (!strncmp(line, "HTTP/", 5))
+    downloadReplyReceived(num, line);
+  else if (!*line)
+    downloadHeadersReceived(num);
+  else {
+    *data++ = 0;
+    downloadHeader(num, line, data + strspn(data, " "));
+  }
+}
+#define debugRaw(...) ((void)0)
+#define PART_WHOLE 0
+#define PART_UNKNOWN 1
+#define PART_RIGHT 2
+#define uploadPoll(...) abort()
+#define uploadCloseConnection(...) abort()
+int convertFilenameURI(char *in, char *out, int a, int b)
+{ (void)in; (void)out; (void)a; (void)b; abort(); }
+int downloadNextPart(int num);
+void transferConnectionPoll(int num, int type);
+int transferSendData(int num, char *buf, int length, int type, char ignoreFull);
 #include "partial-code.h"
 
 static void offer(const char *name, char hash, int trusted, int sources)
@@ -472,7 +554,7 @@ static void parts(void)
   offer("Song/mp3", 'A', FALSE, 1);
   connected(0);
   d->started = 0;
-  feed(65535, 0);
+  feed(LEAST_PART - 1, 0);
   transferLost(0, ICON_DOWNLOADS);
   assert(lost == 1 && d->queued && d->retry == (int)(now * 10 + 60000));
   again();
@@ -482,8 +564,89 @@ static void parts(void)
   transferLost(0, ICON_DOWNLOADS);
   assert(lost == 1 && d->queued && d->retry == (int)(now * 10 + 1000));
   again();
+  assert(!transferPartLost(0));
   transferLost(0, ICON_DOWNLOADS); /* Before any headers */
   assert(lost == 2 && d->retry == (int)(now * 10 + 60000));
+}
+
+/* From a connection to the end of the file, or until it needs another. */
+static void converse(void)
+{
+  int i;
+  if (d->status == STATUS_CONNECTING) {
+    d->status = STATUS_CONNECTED;
+    downloadConnectedSocket(0);
+  }
+  for (i = 0; d->status == STATUS_CONNECTED; i++) {
+    assert(i < 1000);
+    transferConnectionPoll(0, ICON_DOWNLOADS);
+  }
+}
+
+static void restart(void)
+{
+  assert(d->queued && d->retry == (int)(now * 10 + 1000) && !strcmp(d->info, "Asking for more..."));
+  now += 100;
+  downloadFlipPosition(0);
+  ref->gnet.dl_trying++;
+  downloadStart(0);
+  while (d->preparing)
+    downloadPreparePoll(0);
+}
+
+static void conversations(void)
+{
+  static const struct {
+    const char *status, *connection;
+    int claim, vanish, connections;
+  } test[] = {
+    {"HTTP/1.1", "X-Nothing: 1", 0, 0, 1},
+    {"HTTP/1.0", "Connection: Keep-Alive", 0, 0, 1},
+    {"HTTP/1.1", "Connection: close", 0, 0, 4},
+    {"HTTP/1.0", "X-Nothing: 1", 0, 0, 4},
+    {"HTTP/1.1", "X-Nothing: 1", 9, 0, 4},   /* We cannot tell where the next one starts */
+    {"HTTP/1.1", "X-Nothing: 1", 0, 1, 4}    /* Says nothing, but hangs up */
+  };
+  unsigned int i;
+  int before;
+  for (i = 0; i < sizeof(test) / sizeof(*test); i++) {
+    reset();
+    before = lost;
+    memset(&host, 0, sizeof(host));
+    host.most = PIECE - 1000;
+    host.status = test[i].status;
+    host.connection = test[i].connection;
+    host.claim = test[i].claim;
+    put(SONG, 3000); /* So that the first request is for a part as well */
+    offer("Song/mp3", 'A', FALSE, 1);
+    while (d->preparing)
+      downloadPreparePoll(0);
+    host.connections = 1;
+    for (;;) {
+      host.requests = host.gone = 0;
+      host.vanish = test[i].vanish;
+      converse();
+      if (d->status == STATUS_CHECKING)
+        break;
+      restart();
+    }
+    assert(!memcmp(find(SONG)->data, sample, SIZE) && lost == before);
+    assert(host.connections == (test[i].connections == 4 ? 5 : 1));
+  }
+
+  /* Parts too small to be worth it do not keep a place for ever. */
+  reset();
+  memset(&host, 0, sizeof(host));
+  host.most = 100;
+  host.status = "HTTP/1.1";
+  host.connection = "X-Nothing: 1";
+  put(SONG, 3000);
+  offer("Song/mp3", 'A', FALSE, 1);
+  while (d->preparing)
+    downloadPreparePoll(0);
+  before = lost;
+  converse();
+  assert(host.requests == 1 && lost == before + 1 && d->queued && d->received == 3100);
 }
 
 static void completed(void)
@@ -550,6 +713,7 @@ int main(void)
   prefixes();
   completed();
   parts();
+  conversations();
   reset();
   puts("Partial file tests passed");
   return 0;

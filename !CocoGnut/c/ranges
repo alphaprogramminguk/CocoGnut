@@ -276,6 +276,8 @@ struct worker
   int sent, requestLength;
   unsigned int deadline, bytes, progress;
   int range, length, limited;
+  int keep, reused, heard;    // For using a connection more than once
+  unsigned int to, size;      // End of this reply, and its Content-Length
 };
 
 struct ranges
@@ -312,13 +314,19 @@ const struct wireHost *sourceResume(const struct sources *s, const struct ranges
   return s->count ? &s->host[s->next % s->count] : NULL;
 }
 
+static void hangUp(struct worker *w)
+{
+  if (w->socket >= 0)
+    closeSocket(w->socket);
+  w->socket = -1;
+}
+
 void rangesFree(struct ranges *r)
 {
   int i;
   for (i = 0; i < r->count; i++)
   {
-    if (r->workers[i].socket >= 0)
-      closeSocket(r->workers[i].socket);
+    hangUp(&r->workers[i]);
     free(r->chunks[i].data);
     buffers--;
   }
@@ -429,7 +437,7 @@ int rangesSocket(const struct ranges *r, int ip)
   return -1;
 }
 
-static int number(const char **p, unsigned int expected)
+static int number(const char **p, unsigned int *value)
 {
   unsigned int n = 0, digit;
   const char *start = *p;
@@ -440,7 +448,8 @@ static int number(const char **p, unsigned int expected)
       return 0;
     n = n * 10 + digit;
   }
-  return *p != start && n == expected;
+  *value = n;
+  return *p != start;
 }
 
 static int header(struct worker *w, char *line, unsigned int size,
@@ -449,6 +458,7 @@ static int header(struct worker *w, char *line, unsigned int size,
   struct chunk *c = w->chunk;
   char *colon = strchr(line, ':'), *end;
   const char *p;
+  unsigned int from, total;
 
   if (!colon || colon == line || strcspn(line, " \t") < (size_t)(colon - line))
     return 0;
@@ -463,16 +473,63 @@ static int header(struct worker *w, char *line, unsigned int size,
     if (w->range++ || strncasecmp(p, "bytes", 5) || (p[5] != ' ' && p[5] != '='))
       return 0;
     p += 6;
-    return number(&p, c->start) && *p++ == '-' && number(&p, c->end - 1) &&
-           *p++ == '/' && number(&p, size) && !*p;
+    // Busy hosts may send less than we asked for
+    return number(&p, &from) && from == c->start + w->bytes && *p++ == '-' &&
+           number(&p, &w->to) && w->to < c->end && w->to >= from &&
+           (++w->to == c->end || w->to - from >= LEAST_PART) &&
+           *p++ == '/' && number(&p, &total) && total == size && !*p;
   }
   if (!strcasecmp(line, "Content-Length"))
-    return !w->length++ && number(&p, c->end - c->start) && !*p;
+    return !w->length++ && number(&p, &w->size) && !*p;
   if (!strcasecmp(line, "Content-Encoding") || !strcasecmp(line, "Transfer-Encoding"))
     return !strcasecmp(p, "identity");
+  if (!strcasecmp(line, "Connection"))
+  {
+    if (!strcasecmp(p, "close"))
+      w->keep = 0;
+    else if (!strcasecmp(p, "keep-alive"))
+      w->keep = 1;
+    return 1;
+  }
   if (!strcasecmp(line, "Content-Type"))
     return strncasecmp(p, "multipart/", 10) != 0;
   return piecesHeader(line, p, hash, sources);
+}
+
+static int ask(struct worker *w, unsigned int now, const char *version, const char *hash)
+{
+  struct wireWriter request;
+  const unsigned char *ip = (const unsigned char *)&w->host.ip;
+  wireWriterInit(&request, w->request, sizeof(w->request));
+  wirePrintf(&request, "GET /uri-res/N2R?urn:sha1:%s HTTP/1.0\r\n"
+             "Host: %d.%d.%d.%d:%d\r\nConnection: Keep-Alive\r\n"
+             "User-Agent: CocoGnut %s\r\nRange: bytes=%u-%u\r\n\r\n",
+             hash, ip[0], ip[1], ip[2], ip[3], w->host.port,
+             version, w->chunk->start + w->bytes, w->chunk->end - 1);
+  if (request.bad)
+    return 0;
+  w->sent = 0;
+  w->requestLength = request.length;
+  w->range = w->length = w->heard = 0;
+  w->phase = SEND;
+  w->deadline = now + TIMEOUT_HEADERS;
+  return 1;
+}
+
+// Asks for the rest of the chunk, on the same connection if the host allows
+static int begin(struct worker *w, unsigned int now, const char *version, const char *hash)
+{
+  if (w->socket >= 0 && w->keep && !socketClosed(w->socket))
+  {
+    w->reused = 1;
+    return ask(w, now, version, hash);
+  }
+  hangUp(w);
+  w->reused = 0;
+  w->socket = socketConnectToAddr(w->host.ip, w->host.port);
+  w->phase = CONNECT;
+  w->deadline = now + TIMEOUT_TRANS_CONNECT;
+  return w->socket >= 0;
 }
 
 // At most one line or 8 KiB per worker per poll. Never read a future
@@ -481,9 +538,7 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
                    const char *version, const char *hash, struct sources *sources)
 {
   static char buf[8192];
-  struct wireWriter request;
   struct chunk *c = w->chunk;
-  const unsigned char *ip = (const unsigned char *)&w->host.ip;
   int state, length, grant;
   unsigned int timeout = sources && sources->timeout ? sources->timeout : TIMEOUT_TRANS_DATA;
 
@@ -496,18 +551,8 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     state = socketCheckState(w->socket);
     if (state != 4)
       return state == 1 || state == 2;
-    wireWriterInit(&request, w->request, sizeof(w->request));
-    wirePrintf(&request, "GET /uri-res/N2R?urn:sha1:%s HTTP/1.0\r\n"
-               "Host: %d.%d.%d.%d:%d\r\nConnection: close\r\n"
-               "User-Agent: CocoGnut %s\r\nRange: bytes=%u-%u\r\n\r\n",
-               hash, ip[0], ip[1], ip[2], ip[3], w->host.port,
-               version, c->start, c->end - 1);
-    if (request.bad)
+    if (!ask(w, now, version, hash))
       return 0;
-    w->sent = 0;
-    w->requestLength = request.length;
-    w->phase = SEND;
-    w->deadline = now + TIMEOUT_HEADERS;
   }
   if (w->phase == SEND)
   {
@@ -521,7 +566,7 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
   }
   if (w->phase == BODY)
   {
-    unsigned int left = c->end - c->start - w->bytes;
+    unsigned int left = w->to - c->start - w->bytes;
     void *dest;
     grant = bandwidthNext(&r->split);
     if (!grant)
@@ -548,6 +593,8 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
       w->deadline = now + timeout;
     if (w->bytes == c->end - c->start)
       c->state = READY;
+    else if (c->start + w->bytes == w->to)
+      return begin(w, now, version, hash);
     return 1;
   }
   if (socketReadLine(w->socket, buf, sizeof(buf), 1, &state, &length) < 0)
@@ -556,6 +603,7 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     return !length && !socketClosed(w->socket);
   if (length < 1 || strlen(buf) != (size_t)length - 1)
     return 0;
+  w->heard = 1;
   if (length > 1 && buf[length - 2] == '\r')
     buf[length - 2] = 0;
   if (strchr(buf, '\r'))
@@ -572,16 +620,19 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
     if (strncmp(buf + 9, "206", 3))
       return 0;
     w->phase = HEADERS;
+    w->keep = buf[7] == '1';
     return 1;
   }
   if (buf[0])
     return header(w, buf, r->size, hash, sources);
   w->phase = BODY;
   w->limited = 0;
-  memset(&w->sample, 0, sizeof(w->sample));
+  w->progress = 0;
+  if (!w->bytes)
+    memset(&w->sample, 0, sizeof(w->sample));
   w->sample.last = now;
   w->deadline = now + timeout;
-  return w->range && w->length;
+  return w->range && w->length && w->size == w->to - c->start - w->bytes;
 }
 
 static void refill(struct ranges *r, struct sources *s, const struct sourceSlots *slots,
@@ -607,7 +658,10 @@ static void refill(struct ranges *r, struct sources *s, const struct sourceSlots
           same++;
       if (active >= slots->limit || active + slots->count >= slots->total ||
           same >= slots->single)
+      {
+        hangUp(w);
         w->phase = FAILED;
+      }
       else
         active++;
     }
@@ -664,8 +718,6 @@ static void refill(struct ranges *r, struct sources *s, const struct sourceSlots
     {
       if (w->chunk)
       {
-        closeSocket(w->socket);
-        w->socket = -1;
         w->chunk->state = EMPTY;
         w->chunk = NULL;
       }
@@ -677,6 +729,7 @@ static void refill(struct ranges *r, struct sources *s, const struct sourceSlots
       s->lastSwitch = "Range trial";
     else
       continue;
+    hangUp(w);
     w->host = candidates[0];
     w->phase = IDLE;
     memset(&w->sample, 0, sizeof(w->sample));
@@ -722,10 +775,16 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
     if (w->chunk)
     {
       ok = service(r, w, now, version, hash, sources);
+      // A host may have hung up on an idle connection just as we used it
+      if (!ok && w->reused && !w->heard && (int)(now - w->deadline) < 0)
+      {
+        w->keep = 0;
+        ok = begin(w, now, version, hash);
+      }
       if (!ok || w->chunk->state == READY)
       {
-        closeSocket(w->socket);
-        w->socket = -1;
+        if (!ok || !w->keep)
+          hangUp(w);
         if (!ok)
         {
           w->chunk->state = EMPTY;
@@ -821,20 +880,19 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
       c = r->order[j++];
     }
     while (c->state != EMPTY || c->start == c->end);
-    w->socket = socketConnectToAddr(w->host.ip, w->host.port);
-    if (w->socket < 0)
+    w->chunk = c;
+    w->bytes = 0;
+    if (!begin(w, now, version, hash))
     {
+      hangUp(w);
+      w->chunk = NULL;
       w->phase = FAILED;
       sourceFailed(sources, w->host.ip, now);
       j--;
       continue;
     }
-    w->chunk = c;
     c->ip = w->host.ip;
     c->state = FETCHING;
-    w->phase = CONNECT;
-    w->deadline = now + TIMEOUT_TRANS_CONNECT;
-    w->bytes = w->progress = w->range = w->length = 0;
   }
   return RANGE_MORE;
 }

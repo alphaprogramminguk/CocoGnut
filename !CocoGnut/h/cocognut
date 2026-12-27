@@ -689,6 +689,9 @@ struct download
     unsigned int received;    // Number of bytes that are on the disc
     unsigned int skip;        // Number of bytes to ignore, as we have them
     unsigned int started;     // Value of received when this connection began
+    char   keep;              // Can we ask for more on this connection?
+    unsigned int from, end;   // The part that this reply consists of
+    unsigned int length;      // Its Content-Length, or 0
     unsigned int bodyBytes;   // Since we last extended the data timeout
     unsigned int checked;     // Number of bytes compared with the hash
     unsigned int size;        // Size of the whole file

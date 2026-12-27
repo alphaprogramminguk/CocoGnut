@@ -57,4 +57,4 @@ ReportedSpeed=0
 
 | Folders to share. Nothing is shared until you add one, for example
 | DirUpload=SCSI::HardDisc4.$.Shared
-| with no | in front. Use a line for each, then restart CocoGnut
+| with no | in front. Dragging a folder to the Uploads page adds the line

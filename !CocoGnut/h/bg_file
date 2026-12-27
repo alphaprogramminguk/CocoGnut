@@ -3,3 +3,4 @@ extern int filerActionWaiting(int num);
 extern int filerActionMove(int num);
 extern void filerOpenFolder(int num);
 extern void filerActionReply(event_pollblock *event);
+extern char *fullPath(const char *name);

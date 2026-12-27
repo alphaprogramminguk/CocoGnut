@@ -60,7 +60,7 @@ sed -En '/^#define MAX_FILESIZE /p; /^  struct fileHash$/,/^ *};/p' "$app/h/coco
 sed -En '/^#define HASH_/p; /^void (hashStart|hashPoll)\(/,/^}/p' "$app/c/hash" > "$work/hash-code.h"
 sed -En '/^void (pollDesktop|desktopProgress)\(/,/^}/p' "$app"/c/{poll_handler,desktop} > "$work/desktop-code.h"
 sed -n '/^int downloadCheckPoll(/,/^}/p' "$app/c/download" > "$work/check-code.h"
-sed -En '/^enum \{ FETCH_TREE/p; /^(static )?(void|int) (downloadFinished|downloadExtent|downloadReady|downloadSlots|chooseHosts|startSingle|rangeStatus|releaseSockets|discardTree|startData|downloadPreparePoll|repairPiece|retryPiece|downloadStart|matchSource|downloadOffer|downloadInitial|addDownload|downloadFile|downloadRestore|downloadPause|downloadResume|decrementDownloads|downloadFlipPosition|transferCompleted|downloadDecodeBinary|setTransferRetryTime|downloadCloseConnection|clearDownload|transferLost)\(/,/^}/p' "$app"/c/{download,transfer} > "$work/partial-code.h"
+sed -En '/^enum \{ FETCH_TREE/p; /^(static )?(void|int) (downloadFinished|downloadExtent|downloadReady|downloadSlots|chooseHosts|startSingle|rangeStatus|releaseSockets|discardTree|startData|downloadPreparePoll|repairPiece|retryPiece|downloadStart|matchSource|downloadOffer|downloadInitial|addDownload|downloadFile|downloadRestore|downloadPause|downloadResume|decrementDownloads|downloadFlipPosition|transferCompleted|downloadDecodeBinary|setTransferRetryTime|downloadCloseConnection|clearDownload|transferPartLost|transferLost|badReply|requestFile|downloadConnectedSocket|downloadNextPart|downloadReplyReceived|downloadHeader|downloadHeadersReceived|transferStatusNow|transferConnectionPoll|transferSendData|httpHasWord|analyseHTTPHeader)\(/,/^}/p; /^#define READS_PER_POLL/p' "$app"/c/{gnet_con_init,download,transfer} > "$work/partial-code.h"
 gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_partial.c" "$work"/{ranges,bandwidth,wire,thex,tth}.c "$work"/*.o -o "$work/test_partial"
 "$work/test_partial"
 sed -En '/^#define (ICON_STATISTICS |ICON_STATS_|IN |OUT |DESCRIPTOR_|NONDESCRIPTOR_)/p; /^struct stats(_gnet|_core)?$/,/^ *};/p' "$app/h/cocognut" > "$work/stats-types.h"
@@ -79,7 +79,7 @@ for i in range(53):
 EOF
 sed -En '/^#define (ICON_MONITOR |MONITOR_)/p; /^struct monitor$/,/^ *};/p' "$app/h/cocognut" > "$work/monitor-types.h"
 sed -En '/^static int pending;/p; /^void monitor(Init|Resize|NewEntry|Tick)\(/,/^}/p' "$app/c/gui_monitor" > "$work/monitor-code.h"
-sed -En '/^#define FILESTORE_DIR_BUFFER/p; /^void filestoreScanDir\(/,/^}/p' "$app/c/filestore" > "$work/filestore-code.h"
+sed -En '/^#define FILESTORE_DIR_BUFFER/p; /^(static )?(void|int) filestore(ScanDir|Inside|Overlaps|Share)\(/,/^}/p' "$app/c/filestore" > "$work/filestore-code.h"
 sed -En '/^#define OVERSCAN /p; /^(static )?int (clamp|layoutSearchRows|getFirstSearch|updateSearchIcons)\(.*\)$/,/^}/p; /^static void refreshHits\(/,/^}/p' "$app"/c/{layout,gui_list,search} > "$work/hits-code.h"
 for n in layout hits bg_file diagnostics peer_tls hash desktop check stats monitor filestore; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" -o "$work/test_$n"

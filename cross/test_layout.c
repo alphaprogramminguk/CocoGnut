@@ -124,6 +124,7 @@ static int dialogIcon(int win, int x, int top, int width, char *text, int size, 
   sharingLine = text;
   return SHARING;
 }
+static void Icon_ForceRedraw(int win, int icon) { assert(win == MAIN && icon == SHARING); }
 static int Pane2_AddPane(int win, int pane, wimp_point *offset, wimp_point *size, int flags)
 {
   (void)win; (void)pane; (void)offset; (void)size; (void)flags;
@@ -271,6 +272,9 @@ static void checkOpen(void)
   assert(!strcmp(headings[UPTITLE], "Uploads: Filename"));
   assert(!strncmp(sharingLine, "Sharing nothing", 15));
   ref->gnet.settings.dirs = 1;
+  ref->gnet.filestore.entries = 3;
+  layoutShared();
+  assert(!strcmp(sharingLine, "Sharing 3 files from 1 folder"));
   ref->gnet.filestore.entries = 2;
   moveEdge(2, 1, 240);
   request(100, 1200, 960, 448, -1);

@@ -136,9 +136,9 @@ void helpRequest(event_pollblock *event)
 
     if (layoutSharing(pos))
     {
-      helpReply(event, "The folders that other people can download from. To share one, "
-                "choose Configure, then Advanced, add a line such as|M"
-                "DirUpload=SCSI::HardDisc4.$.Shared|Mand restart CocoGnut");
+      helpReply(event, "What other people can download from you. Drag a folder here "
+                "to share it. To stop sharing one, choose Configure, then Advanced, "
+                "remove its DirUpload line and restart CocoGnut");
       return;
     }
 

@@ -15,7 +15,7 @@
 #define SQLITE_ROW 100
 #define SQLITE_DONE 101
 typedef int sqlite_vm;
-static struct { struct { struct qrp qrp; } gnet; } state, *ref = &state;
+static struct { struct { struct qrp qrp; struct { int setup; } settings; } gnet; } state, *ref = &state;
 static int row, packets, warnings, fatals, compressions, large;
 static enum { OK, TABLE_OOM, QUERY_ERROR, STEP_ERROR, FINAL_ERROR, PATCH_OOM,
               SHORT_BUFFER, BROKEN_ZLIB, SHRINK_OOM } failure;
@@ -150,6 +150,12 @@ int main(void)
       assert(fatals == (failure <= FINAL_ERROR) && warnings == !fatals);
     }
   }
+  /* Once running, a failure must not end the program. */
+  ref->gnet.settings.setup = 1;
+  fatals = warnings = 0;
+  failure = TABLE_OOM;
+  setupQRP();
+  assert(!fatals && warnings == 1 && !q->zlib);
   large = 1;
   failure = OK;
   packets = compressions = 0;

@@ -229,6 +229,23 @@ static void spinner(int icon, int x, int y)
   resizeIcon(ref->win.main, icon+2, x+72, y-4, 32, 32);
 }
 
+static void describeSharing(void)
+{
+  if (ref->gnet.settings.dirs)
+    sprintf(sharingText, "Sharing %d file%s from %d folder%s",
+            ref->gnet.filestore.entries, ref->gnet.filestore.entries == 1 ? "" : "s",
+            ref->gnet.settings.dirs, ref->gnet.settings.dirs == 1 ? "" : "s");
+  else
+    strcpy(sharingText, "Sharing nothing. Drag a folder here to share it");
+}
+
+void layoutShared(void)
+{
+  describeSharing();
+  if (sharing >= 0)
+    Icon_ForceRedraw(ref->win.main, sharing);
+}
+
 static void controls(int tall)
 {
   int i, y = 72 - box.height, end = box.width - 12;
@@ -256,12 +273,7 @@ static void controls(int tall)
   {
 #ifdef ENABLE_FILESTORE
     case ICON_UPLOADS:
-      if (ref->gnet.settings.dirs)
-        sprintf(sharingText, "Sharing %d file%s from %d folder%s",
-                ref->gnet.filestore.entries, ref->gnet.filestore.entries == 1 ? "" : "s",
-                ref->gnet.settings.dirs, ref->gnet.settings.dirs == 1 ? "" : "s");
-      else
-        strcpy(sharingText, "Sharing nothing. Add folders in Configure, Advanced (DirUpload)");
+      describeSharing();
       if (sharing >= 0)
         resizeIcon(win, sharing, LEFT, y+4, end-LEFT, 44);
       break;

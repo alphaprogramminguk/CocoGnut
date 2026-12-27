@@ -12,7 +12,7 @@
                           // FilerAction Copying //
                           /////////////////////////
 
-static char *fullPath(const char *name)
+char *fullPath(const char *name)
 {
   // Filer_Action does not understand names such as <CocoGnut$Dir>.^.Complete
   // Returns malloc'd memory, or NULL if it could not be done

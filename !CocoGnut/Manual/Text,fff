@@ -176,11 +176,15 @@ CocoGnut shares nothing until you tell it to, and there is no upload
 directory to begin with. The bottom of the Uploads page shows what you are
 sharing.
 
-To share a directory, choose Configure from the icon bar menu, then Advanced
-(text). Add a line such as DirUpload=SCSI::HardDisc4.$.Shared, save the file
-and restart CocoGnut. Use one line for each directory, up to 32 of them.
-Everything inside is shared, including any directories, so choose carefully.
-Finished downloads are only shared if you add the Complete directory.
+To share a directory, drag it to the Uploads page and choose OK. You do not
+need to restart CocoGnut. You can share up to 32 of them, and CocoGnut may
+stop for a while as it reads a large one. Everything inside is shared,
+including any directories, so choose carefully. New files are noticed the
+next time CocoGnut starts. Finished downloads are only shared if you add the
+Complete directory.
+
+To stop sharing one, choose Configure from the icon bar menu, then Advanced
+(text). Remove its DirUpload line, save the file and restart CocoGnut.
 
 Only share files that you have the right to pass on. Other people on the
 network can see your IP address.
@@ -331,7 +335,8 @@ MaxUploadsSingleHost: How many uploads one IP address can use at once. The
 default is two of the three slots. If you allow more than one upload,
 CocoGnut always leaves at least one slot for a different address.
 
-DirUpload: A directory to share. Use one line for each.
+DirUpload: A directory to share. Use one line for each. Dragging one to the
+Uploads page adds its line.
 
 Leave Version alone.
 

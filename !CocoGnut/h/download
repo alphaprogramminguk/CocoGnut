@@ -18,6 +18,7 @@ extern void setFileType(int num);
 extern void setTransferRetryTime(int num, int time);
 extern void downloadCloseConnection(int num, char reason[], int enqueue);
 extern void downloadConnectedSocket(int num);
+extern int downloadNextPart(int num);
 extern void clearDownload(int num);
 extern void downloadReplyReceived(int num, char *line);
 extern void downloadHeader(int num, const char *header, const char *data);

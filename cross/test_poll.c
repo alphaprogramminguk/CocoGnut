@@ -45,6 +45,9 @@ static unsigned int Time_Monotonic(void) { return now; }
 #define GUIlistRemoveRow(...) abort()
 #define checkWindowHeight(...) abort()
 #define streamFree(...) abort()
+static int ignored;
+static int transferPartLost(int num) { assert(!num); return ignored; }
+#define downloadNextPart(...) (abort(), 0) /* See test_partial.c */
 static int chunk, stopAfter, failure, ticks, retry, lost, decodes, input, decoded;
 static void downloadDecodeBinary(int n, char *buf, int len)
 {
@@ -370,7 +373,7 @@ static void batches(void)
   memset(d, 0, sizeof(*d));
   d->status = STATUS_CONNECTED;
   d->binary = BINARY_YES;
-  d->size = 1000000;
+  d->size = d->end = 1000000;
   d->push = TRUE;
   bandwidthSet(0, 0);
   stalled = reads = decodes = decoded = input = 0;
@@ -420,7 +423,7 @@ static void batches(void)
 
   retry = reads = decodes = 0;
   d->status = STATUS_CONNECTED;
-  d->size = 0xfffffffeu;
+  d->size = d->end = 0xfffffffeu;
   d->received = d->size - 1;
   d->skip = 16384;
   transferConnectionPoll(0, ICON_DOWNLOADS);
@@ -453,7 +456,7 @@ int main(void)
   // Two files sharing 1 KiB/s: the 4 KiB progress window takes eight
   // seconds, longer than the five-second peer timeout. Then stop sending.
   d->binary = BINARY_YES;
-  d->size = 1000000;
+  d->size = d->end = 1000000;
   d->status = STATUS_CONNECTED;
   d->sources.count = 1;
   d->peer.ip = d->sources.host[0].ip = 1;
@@ -476,6 +479,18 @@ int main(void)
       assert(reads == 8 && d->limited);
     }
   }
+  /* A host that ignores a request for the next part has not failed. */
+  ref->gnet.download->status = STATUS_CONNECTED;
+  ref->gnet.download->binary = BINARY_INIT;
+  ref->gnet.download->timeout = Time_Monotonic();
+  ignored = 1;
+  timeoutCheck(ICON_DOWNLOADS, 0);
+  assert(expired == 1);
+  ref->gnet.download->binary = BINARY_YES;
+  timeoutCheck(ICON_DOWNLOADS, 0);
+  assert(expired == 2);
+  ignored = 0;
+  expired = 1;
   assert(reads == 14 && d->sources.stats[0].bytes == 4096 && d->sources.meter.bytes == 4096);
   schedule();
   repair();

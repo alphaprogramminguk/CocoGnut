@@ -8,3 +8,4 @@ extern void transferSecondPoll(void);
 extern void closeAllTransfers(void);
 extern int  transferSendData(int num, char buf[], int length, int type,
                              char ignoreFull);
+extern int  transferPartLost(int num);

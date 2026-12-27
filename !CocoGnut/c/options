@@ -1,5 +1,6 @@
 #include "options.h"
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -128,8 +129,9 @@ int optionsLoad(FILE *file)
   return n == 0;
 }
 
-static int rewrite(FILE *file, FILE *out, const int *values)
+static int rewrite(FILE *file, FILE *out, const void *data)
 {
+  const int *values = data;
   char line[CHOICES_LINE];
   int i, n, newline = 1, seen[OPTION_COUNT] = {0};
   const char *eol = "\n";
@@ -202,20 +204,11 @@ int optionsCommit(void)
   return 1;
 }
 
-int optionsSave(const int *values)
+// The shared part of saving: copy writes the new version of the file.
+static int save(int (*copy)(FILE *, FILE *, const void *), const void *data)
 {
-  FILE *file, *out;
-  int i, ok, dirty = 0;
-  for (i = 0; i < OPTION_COUNT; i++)
-  {
-    if (values[i] < fields[i].min || values[i] > fields[i].max)
-      return 0;
-    if (values[i] != *fields[i].value)
-      dirty = 1;
-  }
-  if (!dirty)
-    return 1;
-  file = fopen(CHOICES_FILE, "rb");
+  int ok;
+  FILE *out, *file = fopen(CHOICES_FILE, "rb");
   if (!file)
     return 0;
   out = optionsStage();
@@ -224,7 +217,7 @@ int optionsSave(const int *values)
     fclose(file);
     return 0;
   }
-  ok = rewrite(file, out, values);
+  ok = copy(file, out, data);
   if (fclose(file))
     ok = 0;
   if (fclose(out))
@@ -234,7 +227,51 @@ int optionsSave(const int *values)
     remove(CHOICES_NEW);
     return 0;
   }
+  return 1;
+}
+
+int optionsSave(const int *values)
+{
+  int i, dirty = 0;
+  for (i = 0; i < OPTION_COUNT; i++)
+  {
+    if (values[i] < fields[i].min || values[i] > fields[i].max)
+      return 0;
+    if (values[i] != *fields[i].value)
+      dirty = 1;
+  }
+  if (!dirty)
+    return 1;
+  if (!save(rewrite, values))
+    return 0;
   for (i = 0; i < OPTION_COUNT; i++)
     *fields[i].value = values[i];
   return 1;
+}
+
+static int addShare(FILE *file, FILE *out, const void *data)
+{
+  char line[CHOICES_LINE];
+  const char *path = data, *eol = "\n";
+  int n, newline = 1, found = 0;
+
+  while ((n = choicesLine(file, line)) > 0)
+  {
+    fputs(line, out);
+    newline = line[n - 1] == '\n';
+    if (newline)
+      eol = n > 1 && line[n - 2] == '\r' ? "\r\n" : "\n";
+    line[strcspn(line, "\r\n")] = 0;
+    // It may have been added in the text editor since we started.
+    if (!strncmp(line, "DirUpload=", 10) && !strcasecmp(line + 10, path))
+      found = 1;
+  }
+  if (!found)
+    fprintf(out, "%sDirUpload=%s%s", newline ? "" : eol, path, eol);
+  return n == 0 && !ferror(out);
+}
+
+int optionsShare(const char *path)
+{
+  return save(addShare, path);
 }

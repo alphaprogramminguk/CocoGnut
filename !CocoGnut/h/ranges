@@ -11,6 +11,7 @@
 #define TIMEOUT_HEADERS 2500
 #define TIMEOUT_TRANS_CONNECT 6000
 #define TIMEOUT_TRANS_DATA 6000
+#define LEAST_PART 16384 // Less than this at a time is not worth asking for
 
 struct sourceScore
 {

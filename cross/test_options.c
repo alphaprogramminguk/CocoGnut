@@ -94,6 +94,15 @@ int main(void)
   assert(!options.tiger && options.timeout == 120 && options.uploads == 4);
   load();
   assert(!options.tiger && options.downloads == 24 && options.uploads == 4);
+  // Sharing a folder keeps the rest of the file and its line endings.
+  writeFile(CHOICES_FILE, "DirUpload=A\r\n|DirUpload=B\r\nLast=1");
+  assert(optionsShare("SCSI::Disc.$.B") && optionsShare("scsi::disc.$.b"));
+  checkFile(CHOICES_FILE, "DirUpload=A\r\n|DirUpload=B\r\nLast=1\r\nDirUpload=SCSI::Disc.$.B\r\n");
+  writeFile(CHOICES_NEW, "pending");
+  assert(!optionsShare("SCSI::Disc.$.C"));
+  checkFile(CHOICES_NEW, "pending");
+  assert(!remove(CHOICES_NEW));
+
   writeFile(CHOICES_FILE, "MaxDownloads=0\nMaxUploads=0\nMaxSingleHost=0\n"
             "MaxSourcesPerDownload=9\nUseTigerTrees=invalid\nDownloadTimeout=3601\n"
             "MaxDownloadSpeed=1048576\nMaxUploadSpeed=-1\nShowProgressBars=0");

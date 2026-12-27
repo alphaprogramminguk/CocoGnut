@@ -25,6 +25,8 @@ static unsigned int bodySize;
 static int fetching, damage, truncateError;
 static int fragment, busyFirst, trickle;
 static int negotiating;
+static int persist, vanish; /* Keeps connections open, or only says so */
+static unsigned int most;    /* It sends at a time */
 static struct tthRoot root;
 static struct pieces *tree;
 
@@ -63,6 +65,11 @@ int socketSendData(int s, void *data, int length)
   struct response *p = &replies[s];
   char request[512], *range;
   int i;
+  if (persist && p->end && p->sent == p->end - p->start) {
+    if (vanish)
+      return -1;
+    p->sent = p->line = 0;
+  }
   assert(length < (int)sizeof(request));
   memcpy(request, data, length);
   request[length] = 0;
@@ -86,6 +93,7 @@ int socketSendData(int s, void *data, int length)
   range = strstr(request, "\r\nRange: bytes=");
   assert(range && sscanf(range, "\r\nRange: bytes=%u-%u", &p->start, &p->end) == 2);
   p->end++;
+  assert(strstr(request, "\r\nConnection: Keep-Alive\r\n"));
   assert(p->start >= disk && p->end > p->start && p->end <= size);
   assert(p->end - p->start <= RANGE_BYTES);
   for (i = 0; i < s; i++)
@@ -93,6 +101,8 @@ int socketSendData(int s, void *data, int length)
       assert(replies[i].ip != p->ip);
       assert(replies[i].end <= p->start || p->end <= replies[i].start);
     }
+  if (most && p->end - p->start > most)
+    p->end = p->start + most;
   return length;
 }
 
@@ -112,7 +122,7 @@ int socketReadLine(int s, void *buf, int cap, char eol, int *status, int *length
     snprintf(buf, cap, headers[line], bodySize);
   }
   else if (!line)
-    snprintf(buf, cap, "HTTP/1.1 206 Partial Content\r");
+    snprintf(buf, cap, "HTTP/1.%d 206 Partial Content\r", !!persist);
   else if (line == 1)
     snprintf(buf, cap, "content-range: bytes=%u-%u/%u\r", p->start, p->end - 1, size);
   else if (line == 2)
@@ -235,7 +245,7 @@ static int run(int count, enum rangeResult expected)
     assert(disk < before || disk - before <= RANGE_BYTES);
     assert(received == disk);
     if (!drop && tick < 25)
-      assert(received == prefix && requests <= count);
+      assert(received == prefix && (most || requests <= count));
   }
   assert(result == expected);
   if (result == RANGE_DONE)
@@ -249,6 +259,32 @@ static int run(int count, enum rangeResult expected)
   rangesFree(r);
   assert(!opened);
   return fallback.ip;
+}
+
+static void persistent(void)
+{
+  int chunks;
+  size = 0xfffffffeu;
+  prefix = size - 7 * RANGE_BYTES - 123;
+  chunks = 8;
+  persist = 1;
+  run(3, RANGE_DONE);
+  assert(requests == 3);
+  vanish = 1; /* It hung up between requests, which is nobody's fault */
+  run(3, RANGE_DONE);
+  assert(requests == chunks);
+  vanish = 0;
+  most = 20000; /* 65536 = 3 * 20000 + 5536 */
+  run(3, RANGE_DONE);
+  assert(requests == 3);
+  persist = 0;
+  prefix = size - 2 * RANGE_BYTES;
+  run(2, RANGE_DONE);
+  assert(requests == 8);
+  persist = 1;
+  most = LEAST_PART - 1; /* A trickle in very small parts */
+  run(2, RANGE_FAILED);
+  most = persist = 0;
 }
 
 /* Two full pieces (two workers per piece) and a promoted short tail. */
@@ -590,6 +626,7 @@ int main(void)
   for (i = 0; i < 4; i++)
     replacement(i);
   changeLimits();
+  persistent();
   size = 0xfffffffeu;
   prefix = size - 7 * RANGE_BYTES - 123;
   fragment = 1;

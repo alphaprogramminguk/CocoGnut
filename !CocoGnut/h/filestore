@@ -9,3 +9,4 @@ extern struct file *filestoreFileInfo(int index);
 extern struct dir *filestoreDirInfo(int index);
 extern void filestoreClear(void);
 extern void filestoreFreeFile(struct file *file);
+extern void filestoreShare(const char *folder);

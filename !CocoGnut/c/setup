@@ -551,8 +551,11 @@ void setupReadConfig(void)
   }
   if (uploads >= FILESTORE_DIR_DEFAULT)
   {
-    errorReport(0, "Only %d upload directory are allowed maximum - " \
-                      "ignoring others", FILESTORE_DIR_DEFAULT);
+    choicesInput(file, "=DirUpload", input);
+
+    if (input[0] != 0)
+      errorReport(0, "Only %d DirUpload directories are allowed - " \
+                  "ignoring others", FILESTORE_DIR_DEFAULT);
   }
 
   ref->gnet.settings.dirs = uploads;

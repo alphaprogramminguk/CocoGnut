@@ -39,22 +39,30 @@ static int transferStatusNow(int num, int type)
                                 : ref->gnet.upload[num].status;
 }
 
+int transferPartLost(int num)
+{
+  // Some hosts send a part of the file, then hang up or say no more. That is
+  // not a failure, so ask for the rest without the usual wait. Returns FALSE
+  // if this host has not sent enough for that
+
+  struct download *d = &ref->gnet.download[num];
+
+  if (d->status != STATUS_CONNECTED || d->received < d->started ||
+      d->received - d->started < LEAST_PART)
+    return FALSE;
+
+  downloadCloseConnection(num, "Asking for more...", TRUE);
+  if (d->queued)
+    setTransferRetryTime(num, 1000);
+  return TRUE;
+}
+
 static void transferLost(int num, int type)
 {
   char reason[64];
-  struct download *d = &ref->gnet.download[num];
 
-  // Some hosts send a part of the file and hang up. That is not a failure,
-  // so ask for the rest without the usual wait
-
-  if (type == ICON_DOWNLOADS && d->status == STATUS_CONNECTED &&
-      d->received >= d->started && d->received - d->started >= 65536)
-  {
-    downloadCloseConnection(num, "Asking for more...", TRUE);
-    if (d->queued)
-      setTransferRetryTime(num, 1000);
+  if (type == ICON_DOWNLOADS && transferPartLost(num))
     return;
-  }
 
   snprintf(reason, sizeof(reason), "Connection closed (%s)",
            socketGetError());
@@ -120,7 +128,7 @@ void transferConnectionPoll(int num, int type)
     unsigned int before = d ? d->received : 0;
     int skipping = d && d->skip;
     unsigned int started = d ? Time_Monotonic() : 0;
-    unsigned int remaining = d ? d->size - (before - d->skip) : 0;
+    unsigned int remaining = d ? d->end - (before - d->skip) : 0;
     int used = 0, left = READS_PER_POLL * MAX_LINE;
     if (d)
     {
@@ -186,6 +194,8 @@ void transferConnectionPoll(int num, int type)
     if (d && !d->push)
       sourceObserve(&d->sources, d->peer.ip, &d->sample, Time_Monotonic(),
                     d->received - before, d->limited || skipping);
+    if (d && !remaining && !downloadNextPart(num))
+      transferLost(num, type);
     if (type == ICON_UPLOADS)
       uploadPoll(num);
 

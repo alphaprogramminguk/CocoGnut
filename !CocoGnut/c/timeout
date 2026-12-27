@@ -340,7 +340,11 @@ int timeoutCheck(int type, int num)
         case STATUS_CONNECTED:
           if ((int)((unsigned int)time - download->timeout) >= 0)
           {
-            // Had no data for a long time, must disconnect
+            // Had no data for a long time, must disconnect. The host may only
+            // have ignored a request for the next part
+
+            if (download->binary != BINARY_YES && transferPartLost(num))
+              break;
 
             transferCloseConnection(num, "Data timeout", TRUE,
                                     ICON_DOWNLOADS);

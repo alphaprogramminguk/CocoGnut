@@ -1273,22 +1273,13 @@ void downloadCloseConnection(int num, char reason[], int enqueue)
   updateStatusIcons(DOWNLOADS);
 }
 
-void downloadConnectedSocket(int num)
+static void requestFile(int num)
 {
   char                send[2048], *filename, host[16];
   struct wireWriter   w;
   struct download     *download;
 
   download = &ref->gnet.download[num];
-
-  // Update status icons
-
-  ref->gnet.downloads++;
-  ref->gnet.dl_trying--;
-  updateStatusIcons(DOWNLOADS);
-
-  if (!download->file && !downloadReady(num))
-    return;
 
   // Send initialisation string. Asking for the hash is better, as it does
   // not depend on the other end's idea of its index or name
@@ -1317,7 +1308,7 @@ void downloadConnectedSocket(int num)
 
   getHostname(download->peer.ip, host);
   wirePrintf(&w, "Host: %s:%d\r\n" \
-                 "Connection: close\r\n" \
+                 "Connection: Keep-Alive\r\n" \
                  "User-Agent: CocoGnut " VERSION "\r\n",
              host, download->push ? download->port : download->peer.port);
 
@@ -1343,6 +1334,37 @@ void downloadConnectedSocket(int num)
   }
 }
 
+void downloadConnectedSocket(int num)
+{
+  // Update status icons
+
+  ref->gnet.downloads++;
+  ref->gnet.dl_trying--;
+  updateStatusIcons(DOWNLOADS);
+
+  ref->gnet.download[num].started = ref->gnet.download[num].size;
+
+  if (ref->gnet.download[num].file || downloadReady(num))
+    requestFile(num);
+}
+
+int downloadNextPart(int num)
+{
+  // We have all of a reply that was only part of the file. Many hosts send
+  // 512 KB to begin with and more once asked again on the same connection.
+  // Returns FALSE if this connection is of no more use
+
+  struct download *download = &ref->gnet.download[num];
+
+  if (!download->keep || download->received - download->from < LEAST_PART)
+    return FALSE;
+
+  download->binary = BINARY_INIT;
+  timeoutReset(ICON_DOWNLOADS, num);
+  requestFile(num);
+  return TRUE;
+}
+
 static void badReply(int num, char *reason, int retry)
 {
   struct download *d = &ref->gnet.download[num];
@@ -1361,6 +1383,10 @@ void downloadReplyReceived(int num, char *line)
 
   download = &ref->gnet.download[num];
   code     = analyseHTTPHeader(line, text, sizeof(text));
+
+  download->keep   = strncmp(line, "HTTP/1.1", 8) == 0;
+  download->end    = download->size;
+  download->length = 0;
 
   switch (code)
   {
@@ -1394,7 +1420,7 @@ void downloadReplyReceived(int num, char *line)
 
 void downloadHeader(int num, const char *header, const char *data)
 {
-  unsigned int    from, total;
+  unsigned int    from, to, total;
   int             fields;
   struct download *download;
 
@@ -1413,18 +1439,32 @@ void downloadHeader(int num, const char *header, const char *data)
   {
     // bytes 100-199/200, though older servents have = instead of a space
 
-    fields = sscanf(data, "bytes%*c%u-%*u/%u", &from, &total);
+    fields = sscanf(data, "bytes%*c%u-%u/%u", &from, &to, &total);
 
-    if (fields < 1 || from != download->received)
+    if (fields < 1 || from != download->received || (fields > 1 && to < from))
     {
       badReply(num, "Wrong part of file", TRUE);
       setTransferRetryTime(num, ref->gnet.settings.retry_error);
     }
-    else if (fields == 2 && total != download->size)
+    else if (fields == 3 && total != download->size)
       badReply(num, "Different file", FALSE);
     else
+    {
       download->part = PART_RIGHT;
+      if (fields > 1 && to < download->size)
+        download->end = to + 1;
+    }
   }
+  else if (strcasecmp(header, "Connection") == 0)
+  {
+    if (httpHasWord(data, "close"))
+      download->keep = FALSE;
+    else if (httpHasWord(data, "keep-alive"))
+      download->keep = TRUE;
+  }
+  else if (strcasecmp(header, "Content-Length") == 0 &&
+           download->part != PART_WHOLE)
+    download->length = strtoul(data, NULL, 10);
   else if (strcasecmp(header, "Content-Length") == 0 &&
            download->part == PART_WHOLE)
   {
@@ -1486,10 +1526,30 @@ void downloadHeadersReceived(int num)
     return;
   }
 
+  // Only ask for more on this connection if we know where the reply ends
+
+  if (download->part == PART_WHOLE)
+    download->end = download->size;
+  else if (download->length != download->end - download->received)
+  {
+    download->keep = FALSE;
+    if (download->length > 0 && download->length < download->end - download->received)
+      download->end = download->received + download->length;
+  }
+
+  download->from = download->received;
   download->bodyBytes = 0;
-  download->started = download->received;
-  memset(&download->sample, 0, sizeof(download->sample));
-  download->scheduled = download->sample.last = Time_Monotonic();
+
+  if (download->started > download->received)
+  {
+    // The first reply on this connection
+
+    download->started = download->received;
+    memset(&download->sample, 0, sizeof(download->sample));
+    download->scheduled = Time_Monotonic();
+  }
+
+  download->sample.last = Time_Monotonic();
   download->limited = FALSE;
   download->binary = BINARY_YES;
   timeoutReset(ICON_DOWNLOADS, num);

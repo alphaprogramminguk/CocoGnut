@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct { int errnum; char errmess[252]; } os_error;
 typedef struct
@@ -13,7 +14,7 @@ typedef struct
   char date[5], name[256];
 } filing_fulldirentry;
 typedef int sqlite_vm;
-enum { filing_FILE = 1, filing_DIRECTORY = 2 };
+typedef enum { filing_FILE = 1, filing_DIRECTORY = 2 } filing_objtype;
 enum { SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101 };
 
 struct file { int num; char *filename_lower; };
@@ -23,7 +24,23 @@ struct filestore
   int entries, arraysize;
   unsigned int shared_kbytes;
 };
-static struct { struct { struct filestore filestore; } gnet; } state, *ref = &state;
+struct dir { char *location; };
+#define FILESTORE_DIR_DEFAULT 32
+static struct
+{
+  struct
+  {
+    struct filestore filestore;
+    struct { struct dir dir_shared[FILESTORE_DIR_DEFAULT]; } config;
+    struct
+    {
+      struct dir dir_shared[FILESTORE_DIR_DEFAULT];
+      int dirs;
+      char *dir_download;
+    } settings;
+  } gnet;
+  struct { struct { int id; } fileHash; } gui;
+} state, *ref = &state;
 
 #define ENABLE_DATABASE
 #define debug(...) ((void)0)
@@ -164,6 +181,36 @@ static int vectorExtend(void *p, int size, int *entries, int *array)
 }
 static char *filestoreFoldName(char *name) { return strdup(name); }
 
+// Sharing a folder dropped on us
+static int answer, asked, saveFails, saved, told;
+static const char *event_taskname = "CocoGnut";
+static char *fullPath(const char *name)
+{
+  if (!strcmp(name, "<Gone>"))
+    return NULL;
+  return strdup(strcmp(name, "<Obey>.^.Complete") ? name : "SCSI::D.$.App.Complete");
+}
+static os_error *Filing_ReadCatalogue(char *name, filing_objtype *type, void *a, void *b,
+                                      void *c, void *d, void *e)
+{
+  *type = strstr(name, "File") ? filing_FILE : filing_DIRECTORY;
+  return NULL;
+}
+static int Wimp_ReportErrorR(os_error *e, int flags, const char *name)
+{
+  assert(strlen(e->errmess) < sizeof(e->errmess) - 1 && strchr(e->errmess, '?'));
+  asked++;
+  return answer;
+}
+static int optionsShare(const char *path) { return saveFails ? 0 : ++saved; }
+static void setupQRP(void) { told++; }
+static void queryQueueShared(void) { assert(told); told++; }
+static void hashScanAndStart(void) { told++; }
+static void updateStatusIconShare(int on) { told++; }
+static void layoutShared(void) { told++; }
+#define Hourglass_On() ((void)0)
+#define Hourglass_Off() ((void)0)
+
 #define malloc allocate
 #include "filestore-code.h"
 #undef malloc
@@ -238,6 +285,53 @@ int main(void)
   printf("filestore: %d files in %d directories, %d directory reads "
          "(%d one at a time)\n", TOTAL, LEVELS, batched, single);
   assert(batched * 10 < single);
+
+  // Never the unfinished downloads, nor anything twice, however it is named
+  {
+    static const char *refused[] = {"<Gone>", "SCSI::D.$.File",
+      "SCSI::D.$.App.Downloading", "scsi::d.$.app", "SCSI::D.$.App.Downloading.X",
+      "SCSI::D.$.App.complete.Music"};
+    char name[256];
+    int i;
+    ref->gnet.settings.dir_download = "SCSI::D.$.App.Downloading";
+    ref->gnet.settings.dir_shared[0].location = "<Obey>.^.Complete";
+    ref->gnet.settings.dirs = 1;
+    ref->gui.fileHash.id = -1;
+    answer = 1;
+    reports = 0;
+    for (i = 0; i < 6; i++)
+      filestoreShare(refused[i]);
+    memset(name, 'x', 212);
+    name[212] = 0;
+    filestoreShare(name);
+    assert(reports == 7 && !asked && !saved && ref->gnet.settings.dirs == 1);
+    // A longer name that starts the same is another folder. Cancel shares nothing
+    answer = 2;
+    filestoreShare("SCSI::D.$.App.Complete2");
+    name[211] = 0;
+    filestoreShare(name);
+    assert(asked == 2 && !saved && !told && reports == 7);
+    answer = saveFails = 1;
+    filestoreShare("SCSI::D.$.App.Complete2");
+    assert(asked == 3 && !told && reports == 8 && ref->gnet.settings.dirs == 1);
+    saveFails = 0;
+    scan();
+    while (ref->gnet.filestore.entries)
+      free(ref->gnet.filestore.array[--ref->gnet.filestore.entries].filename_lower);
+    inserted = 0;
+    memset(seen, 0, sizeof(seen));
+    filestoreShare("Root");
+    assert(saved == 1 && told == 5 && ref->gnet.settings.dirs == 2);
+    assert(inserted == TOTAL && ref->gnet.filestore.entries == TOTAL);
+    assert(!strcmp(ref->gnet.settings.dir_shared[1].location, "Root"));
+    filestoreShare("Root");
+    assert(saved == 1 && ref->gnet.settings.dirs == 2);
+    free(ref->gnet.settings.dir_shared[1].location);
+    free(ref->gnet.config.dir_shared[1].location);
+    ref->gnet.settings.dirs = FILESTORE_DIR_DEFAULT;
+    filestoreShare("SCSI::D.$.Other");
+    assert(saved == 1 && asked == 4);
+  }
 
   fail = -1;
   scan();

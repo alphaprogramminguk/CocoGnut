@@ -8,9 +8,11 @@
 #include "search.h"
 #include "database.h"
 #include "bigfile.h"
+#include "filestore.h"
 
 #define TEXT_FILE 0xFFF
 #define URI_FILE 0xF91
+#define FOLDER 0x1000
 #define CLIPBOARD 4
 
 static icon_handle barIcon;
@@ -178,10 +180,23 @@ static void openDrop(char *data, int length, int type)
     errorReport(0, "Could not open this magnet. Check the link and the number of open searches.");
 }
 
+// DataLoad is a message, not proof of a Filer drag. Take only a full native
+// path inside a disc, which can be shown to the user as it is.
+static int plainPath(const char *path)
+{
+  int i;
+  if ((!strstr(path, ".$.") && !strstr(path, ":$.")) || strpbrk(path, "<>*#|^\"\\"))
+    return FALSE;
+  for (i = 0; path[i]; i++)
+    if ((unsigned char)path[i] < 33 || path[i] == 127)
+      return FALSE;
+  return TRUE;
+}
+
 static int fileDrop(message_block *msg)
 {
   const char *path = msg->data.dataload.filename;
-  int type = msg->data.dataload.filetype, file, length, i;
+  int type = msg->data.dataload.filetype, file, length;
   char link[MAGNET_CANONICAL], saved[MAGNET_MAX + 1];
   int shared = 0;
   os_error question;
@@ -192,17 +207,18 @@ static int fileDrop(message_block *msg)
     copyLink(link);
   else if (shared < 0)
     errorReport(0, "This shared file has no SHA-1 hash yet. Try again after hashing finishes.");
+  else if (type == FOLDER)
+  {
+    if (plainPath(path))
+      filestoreShare(path);
+    else
+      errorReport(0, "This folder cannot be shared from here, or its name has characters that CocoGnut cannot use.");
+  }
   else if (type == TEXT_FILE || type == URI_FILE)
   {
-    // DataLoad is a message, not proof of a Filer drag. Require explicit
-    // consent for the exact native path before touching the filing system.
-    if (!strstr(path, ".$.") && !strstr(path, ":$."))
+    // Require explicit consent before touching the filing system.
+    if (!plainPath(path))
       return FALSE;
-    if (strpbrk(path, "<>*#|^\"\\"))
-      return FALSE;
-    for (i = 0; path[i]; i++)
-      if ((unsigned char)path[i] < 33 || path[i] == 127)
-        return FALSE;
     question.errnum = 0;
     snprintf(question.errmess, sizeof(question.errmess), "Read a magnet link from %s?", path);
     if (Wimp_ReportErrorR(&question, 7, event_taskname) == 1)
@@ -215,7 +231,7 @@ static int fileDrop(message_block *msg)
     }
   }
   else
-    errorReport(0, "Drop an indexed shared file with a completed SHA-1 hash on the icon bar.");
+    errorReport(0, "Drop a folder here to share it. To copy the magnet link of a file you share, drop it on the icon bar.");
   return reply(msg, message_DATALOADACK, msg->header.size, FALSE);
 }
 
@@ -374,6 +390,7 @@ BOOL magnetMessage(event_pollblock *event)
   window = msg.data.dataload.window;
   type = msg.data.dataload.filetype;
   if (window != ref->win.main && window != ref->win.search &&
+      window != ref->win.upload &&
       !(window == -2 && msg.data.dataload.icon == barIcon))
     return FALSE;
   if (action == message_DATALOAD)

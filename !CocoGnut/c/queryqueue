@@ -83,7 +83,7 @@ void queryQueueCheck(int num)
 
           sendQRPTable(num);
 
-          slot->queueTimes[i] = 0x70000000;
+          slot->queueTimes[i] = QRP_SENT;
         }
       }
     #endif
@@ -163,6 +163,23 @@ void queryQueueNewConnection(int connection)
     slot->queueTimes[SEARCH_ENTRIES] = 0x7FFFFFFF;
 
   queryQueueUpdateNextTime(connection);
+}
+
+void queryQueueShared(void)
+{
+  // What we share has changed, so ultrapeers which have our QRP table need
+  // the new one. The rest either have yet to get it or cannot use it
+
+  int i;
+
+  for (i = 0; i < MAX_GNETS; i++)
+  {
+    if (ref->gnet.array[i].queueTimes[SEARCH_ENTRIES] == QRP_SENT)
+    {
+      ref->gnet.array[i].queueTimes[SEARCH_ENTRIES] = Time_Monotonic();
+      queryQueueUpdateNextTime(i);
+    }
+  }
 }
 
 void queryQueueSearchRemoved(int searchnum)
