@@ -5,6 +5,7 @@
 #include "cocognut.h"
 #include "options.h"
 #include "layout.h"
+#include "choices.h"
 #include "gui_list.h"
 #include "gui_main.h"
 #include "search.h"
@@ -28,11 +29,11 @@ static struct geometry {
   int version, x, top, width, height;
   int right[3][3];
 } box = {2, 32, LIMIT, 1664, 1040,
-         {{96, 260, 324}, {120, 250, 210}, {120, 250, 300}}};
-/* Enough for a useful name, "1023.9K" and most IP addresses, and no more than
+         {{96, 260, 324}, {156, 250, 210}, {156, 250, 300}}};
+/* Enough for a useful name, "1023.9 KB" and any IP address, and no more than
    the narrowest window has room for. */
-static const int minimum[3][4] = {{176, 80, 120, 120}, {240, 112, 180, 120},
-                                  {220, 112, 140, 150}};
+static const int minimum[3][4] = {{176, 80, 120, 120}, {240, 156, 224, 120},
+                                  {220, 156, 224, 150}};
 static const int spare[3] = {2, 0, 0};
 static int edges[3][5];
 
@@ -151,7 +152,8 @@ static struct pane {
   int height, content, title;
   int extentWidth, extentHeight;
 } panes[4];
-static int count, initialised, pressed, dragging, origin, grip = -1;
+static int count, initialised, pressed, dragging, origin, grip = -1, sharing = -1;
+static char sharingText[80];
 
 static int group(int type)
 {
@@ -207,11 +209,17 @@ static void createGrip(void)
     (unsigned int *)ref->win.templateSprites;
   create.icondata.data.indirectsprite.nameisname = 6;
   E(Wimp_CreateIcon(&create, &grip));
+  sharing = dialogIcon(ref->win.main, 0, 0, 100, sharingText, sizeof sharingText, DLG_LABEL);
 }
 
 BOOL layoutGrip(mouse_block *mouse)
 {
   return grip >= 0 && mouse->window == ref->win.main && mouse->icon == grip;
+}
+
+BOOL layoutSharing(mouse_block *mouse)
+{
+  return sharing >= 0 && mouse->window == ref->win.main && mouse->icon == sharing;
 }
 
 static void spinner(int icon, int x, int y)
@@ -242,8 +250,22 @@ static void controls(int tall)
     resizeIcon(win, ICON_STATUS_DOWNLOADS+2*i, 136+44*i, y-56, 60, 44);
   }
 #endif
+  if (sharing >= 0 && ref->win.viewing != ICON_UPLOADS)
+    hideMainIcon(sharing);
   switch (ref->win.viewing)
   {
+#ifdef ENABLE_FILESTORE
+    case ICON_UPLOADS:
+      if (ref->gnet.settings.dirs)
+        sprintf(sharingText, "Sharing %d file%s from %d folder%s",
+                ref->gnet.filestore.entries, ref->gnet.filestore.entries == 1 ? "" : "s",
+                ref->gnet.settings.dirs, ref->gnet.settings.dirs == 1 ? "" : "s");
+      else
+        strcpy(sharingText, "Sharing nothing. Add folders in Configure, Advanced (DirUpload)");
+      if (sharing >= 0)
+        resizeIcon(win, sharing, LEFT, y+4, end-LEFT, 44);
+      break;
+#endif
     case ICON_GNUTELLANET:
       spinner(clientMode() == LEGACY ? ICON_GNET_MAX_WRITE :
               ICON_GNET_ULTRA_WRITE, end-104, y);

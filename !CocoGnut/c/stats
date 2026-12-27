@@ -282,7 +282,7 @@ const char *statsHelp(int icon)
 static void bytes(char *text, double number, char *unit)
 {
   char size[16];
-  shortenedStringFromInt(number, size, TRUE);
+  sizeText(number, size);
   sprintf(text, "%s%s", size, unit);
 }
 
@@ -309,15 +309,15 @@ static void sessionTick(int show)
   sprintf(text[1], "%d of %d", ref->gnet.connected, ref->gnet.settings.ultrapeers_aim);
   for (i = 0; i < 2; i++)
   {
-    bytes(text[2 + i], bandwidthTotal(i ? BW_UP : BW_DOWN)->bytes, "B");
-    bytes(text[4 + i], rate[i], "B/s");
-    bytes(text[6 + i], best[i], "B/s");
+    bytes(text[2 + i], bandwidthTotal(i ? BW_UP : BW_DOWN)->bytes, "");
+    bytes(text[4 + i], rate[i], "/s");
+    bytes(text[6 + i], best[i], "/s");
     sprintf(text[8 + i], "%d", finished[i]);
   }
   for (i = 0; i < ref->gnet.searches; i++)
     results += ref->gnet.search[i].results;
   sprintf(text[10], "%d", ref->gnet.filestore.entries);
-  bytes(text[11], ref->gnet.filestore.shared_kbytes * 1024.0, "B");
+  bytes(text[11], ref->gnet.filestore.shared_kbytes * 1024.0, "");
   sprintf(text[12], "%d", ref->gnet.searches);
   sprintf(text[13], "%d", results);
   sprintf(text[14], "%d", ref->gnet.utries);

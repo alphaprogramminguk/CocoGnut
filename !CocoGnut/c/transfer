@@ -42,6 +42,19 @@ static int transferStatusNow(int num, int type)
 static void transferLost(int num, int type)
 {
   char reason[64];
+  struct download *d = &ref->gnet.download[num];
+
+  // Some hosts send a part of the file and hang up. That is not a failure,
+  // so ask for the rest without the usual wait
+
+  if (type == ICON_DOWNLOADS && d->status == STATUS_CONNECTED &&
+      d->received >= d->started && d->received - d->started >= 65536)
+  {
+    downloadCloseConnection(num, "Asking for more...", TRUE);
+    if (d->queued)
+      setTransferRetryTime(num, 1000);
+    return;
+  }
 
   snprintf(reason, sizeof(reason), "Connection closed (%s)",
            socketGetError());
@@ -51,13 +64,13 @@ static void transferLost(int num, int type)
 void transferProgress(int num, int type, unsigned int done,
                       unsigned int total)
 {
-  // Shows progress such as "12.3%, 4.5MB"
+  // Shows progress such as "12.3%, 4.5 MB"
 
   char sizestring[16], text[64];
 
-  shortenedStringFromInt(done, sizestring, TRUE);
+  sizeText(done, sizestring);
 
-  snprintf(text, sizeof(text), "%.1f%%, %sB",
+  snprintf(text, sizeof(text), "%.1f%%, %s",
            total > 0 ? done * 100.0 / total : 100.0, sizestring);
   setTransferStatusText(num, text, type);
 }
@@ -161,7 +174,7 @@ void transferConnectionPoll(int num, int type)
       {
         if (!i && socketClosed(socket) > 0)
         {
-          transferCloseConnection(num, "Connection closed", TRUE, type);
+          transferLost(num, type);
           return;
         }
         if (d)
@@ -193,7 +206,7 @@ void transferConnectionPoll(int num, int type)
     if (length != 0)
       transferCloseConnection(num, "Line too long", TRUE, type);
     else if (socketClosed(socket) > 0)
-      transferCloseConnection(num, "Connection closed", TRUE, type);
+      transferLost(num, type);
 
     return;
   }

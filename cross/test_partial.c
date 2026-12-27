@@ -212,6 +212,14 @@ void transferCompleted(int num);
 void setTransferRetryTime(int num, int time);
 void downloadCloseConnection(int num, char reason[], int enqueue);
 #pragma GCC diagnostic ignored "-Wsign-compare" /* As the app is built */
+#define socketGetError() "by the other end"
+static int lost;
+static void transferCloseConnection(int num, char *reason, int retry, int type)
+{
+  assert(type == ICON_DOWNLOADS && !strcmp(reason, "Connection closed (by the other end)"));
+  lost++;
+  downloadCloseConnection(num, reason, retry);
+}
 #include "partial-code.h"
 
 static void offer(const char *name, char hash, int trusted, int sources)
@@ -456,6 +464,28 @@ static void prefixes(void)
   assert(d->status == STATUS_STOPPED && find(SONG)->size == 5000);
 }
 
+/* A host that sends part of the file and hangs up is asked for more at once. */
+static void parts(void)
+{
+  reset();
+  ref->gnet.settings.retry_eof = 60000;
+  offer("Song/mp3", 'A', FALSE, 1);
+  connected(0);
+  d->started = 0;
+  feed(65535, 0);
+  transferLost(0, ICON_DOWNLOADS);
+  assert(lost == 1 && d->queued && d->retry == (int)(now * 10 + 60000));
+  again();
+  assert(d->started == d->size);
+  d->started = d->received;
+  feed(d->started + 65536, 0);
+  transferLost(0, ICON_DOWNLOADS);
+  assert(lost == 1 && d->queued && d->retry == (int)(now * 10 + 1000));
+  again();
+  transferLost(0, ICON_DOWNLOADS); /* Before any headers */
+  assert(lost == 2 && d->retry == (int)(now * 10 + 60000));
+}
+
 static void completed(void)
 {
   struct file *f;
@@ -519,6 +549,7 @@ int main(void)
   partials();
   prefixes();
   completed();
+  parts();
   reset();
   puts("Partial file tests passed");
   return 0;

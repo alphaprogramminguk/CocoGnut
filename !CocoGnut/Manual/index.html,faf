@@ -72,7 +72,8 @@
     <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 
     <h2 id="sharing">Sharing</h2>
-    <p>CocoGnut shares nothing until you tell it to. Add a <code>DirUpload</code> line to the configuration for each directory you want to share, up to 32 of them. Everything inside is shared, including any directories, so choose carefully.</p>
+    <p>CocoGnut shares nothing until you tell it to, and there is no upload directory to begin with. The bottom of the Uploads page shows what you are sharing.</p>
+    <p>To share a directory, choose Configure from the icon bar menu, then Advanced (text). Add a line such as <code>DirUpload=SCSI::HardDisc4.$.Shared</code>, save the file and restart CocoGnut. Use one line for each directory, up to 32 of them. Everything inside is shared, including any directories, so choose carefully. Finished downloads are only shared if you add the <code>Complete</code> directory.</p>
     <p>Only share files that you have the right to pass on. Other people on the network can see your IP address.</p>
 
     <h2 id="window">The main window</h2>

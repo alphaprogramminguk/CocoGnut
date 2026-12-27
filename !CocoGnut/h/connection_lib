@@ -2,6 +2,7 @@ extern void randomBytes(void *value, int length);
 extern int randomInt(int maximum);
 extern void copyText(char *out, int size, const char *in);
 extern void shortenedStringFromInt(double input, char *output, char shifting);
+extern void sizeText(double bytes, char *output);
 extern char hexCharToHex(char in);
 extern int convertFilenameURI(char input[], char *output, int toURI,
                               int write);

@@ -794,7 +794,7 @@ void search_CreateSizeIcon(struct result *result, int number)
   icon.flags = 0x0700B039 + result->selected * 0x200000;
   greyIfTooBig(&icon, result);
 
-  shortenedStringFromInt(result->size, icon.data.text, 1);
+  sizeText(result->size, icon.data.text);
   // strcpy(icon.data.text, shortenedStri);
 
   create.win  = ref->win.search;
@@ -1000,7 +1000,7 @@ void transfer_CreateSizeIcon(int selected, unsigned int size,
   // Force a set to be not indirected
   icon.flags = 0x0700B039 + selected * 0x200000;
 
-  shortenedStringFromInt(size, icon.data.text, 1);
+  sizeText(size, icon.data.text);
 
   create.win  = win;
   create.icon = icon;

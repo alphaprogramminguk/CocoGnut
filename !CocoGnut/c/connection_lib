@@ -102,6 +102,24 @@ void shortenedStringFromInt(double input, char *output, char shifting)
     sprintf(output, "%.1f%c", result, endchar);
 }
 
+void sizeText(double bytes, char *output)
+{
+  // A size with its unit, such as "14.5 MB", in at most 10 characters
+
+  int length;
+
+  shortenedStringFromInt(bytes, output, TRUE);
+  length = strlen(output);
+  if (output[length - 1] > '9')
+  {
+    output[length] = output[length - 1];
+    output[length - 1] = ' ';
+    strcpy(output + length + 1, "B");
+  }
+  else
+    strcpy(output + length, " B");
+}
+
 char hexCharToHex(char in)
 {
   // Converts a hexadecimal character, eg. '4' and 'A' to 4 and 10

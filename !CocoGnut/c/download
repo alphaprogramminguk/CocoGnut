@@ -510,6 +510,7 @@ void downloadStart(int num)
 
   searchStatusChanged();
   download->paused = FALSE;
+  download->started = download->size;
   if (download->repair && download->pieces && download->file)
   {
     repairPiece(num);
@@ -1486,6 +1487,7 @@ void downloadHeadersReceived(int num)
   }
 
   download->bodyBytes = 0;
+  download->started = download->received;
   memset(&download->sample, 0, sizeof(download->sample));
   download->scheduled = download->sample.last = Time_Monotonic();
   download->limited = FALSE;

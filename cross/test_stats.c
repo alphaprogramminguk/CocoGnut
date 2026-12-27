@@ -40,11 +40,7 @@ static void Icon_SetText(int win, int icon, const char *text)
   strcpy(icons[icon], text);
   writes++;
 }
-static void shortenedStringFromInt(double n, char *text, char shifting)
-{
-  (void)shifting;
-  sprintf(text, "%.0f", n);
-}
+#include "size-code.h"
 static void *Wimp_CreateIcon(icon_createblock *b, int *icon)
 {
   assert(b->window == 42 && created < BOUNDS);
@@ -99,6 +95,13 @@ static void checkLayout(int width)
 
 int main(void)
 {
+  char size[16];
+  sizeText(0, size);
+  assert(!strcmp(size, "0 B"));
+  sizeText(1023.96 * 1024, size);
+  assert(!strcmp(size, "1024.0 KB"));
+  sizeText(14.5 * 1048576, size);
+  assert(!strcmp(size, "14.5 MB"));
   int i;
   created = 53;
   statsIncrement(OUT, DESCRIPTOR_PONG);
@@ -125,7 +128,7 @@ int main(void)
   statsIncrement(OUT, NONDESCRIPTOR_QUERYHITFAIL);
   statsTick();
   assert(writes == 17 && !strcmp(icons[31], "1 (100.0%)"));
-  assert(!strcmp(icons[21], "30000001 (100.0%)"));
+  assert(!strcmp(icons[21], "30.0M (100.0%)"));
   statsCreate();
   assert(created == ICONS && ICONS <= BOUNDS);
   for (i = 600; i < 6000; i += 4)

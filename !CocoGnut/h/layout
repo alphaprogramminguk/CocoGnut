@@ -13,6 +13,7 @@ extern int layoutColumn(event_pollblock *event);
 extern BOOL layoutTitle(mouse_block *mouse);
 extern BOOL layoutScroll(int code);
 extern BOOL layoutGrip(mouse_block *mouse);
+extern BOOL layoutSharing(mouse_block *mouse);
 extern BOOL layoutClick(event_pollblock *event);
 extern BOOL layoutDrag(event_pollblock *event);
 extern void layoutSave(void);

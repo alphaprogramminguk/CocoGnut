@@ -55,4 +55,6 @@ MaxUploadSpeed=0
 
 ReportedSpeed=0
 
-|DirUpload=<Directory>
+| Folders to share. Nothing is shared until you add one, for example
+| DirUpload=SCSI::HardDisc4.$.Shared
+| with no | in front. Use a line for each, then restart CocoGnut

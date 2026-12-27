@@ -134,6 +134,14 @@ void helpRequest(event_pollblock *event)
       return;
     }
 
+    if (layoutSharing(pos))
+    {
+      helpReply(event, "The folders that other people can download from. To share one, "
+                "choose Configure, then Advanced, add a line such as|M"
+                "DirUpload=SCSI::HardDisc4.$.Shared|Mand restart CocoGnut");
+      return;
+    }
+
     switch (pos->icon)
     {
       case ICON_GNUTELLANET_LABEL:

@@ -60,10 +60,11 @@ sed -En '/^#define MAX_FILESIZE /p; /^  struct fileHash$/,/^ *};/p' "$app/h/coco
 sed -En '/^#define HASH_/p; /^void (hashStart|hashPoll)\(/,/^}/p' "$app/c/hash" > "$work/hash-code.h"
 sed -En '/^void (pollDesktop|desktopProgress)\(/,/^}/p' "$app"/c/{poll_handler,desktop} > "$work/desktop-code.h"
 sed -n '/^int downloadCheckPoll(/,/^}/p' "$app/c/download" > "$work/check-code.h"
-sed -En '/^enum \{ FETCH_TREE/p; /^(static )?(void|int) (downloadFinished|downloadExtent|downloadReady|downloadSlots|chooseHosts|startSingle|rangeStatus|releaseSockets|discardTree|startData|downloadPreparePoll|repairPiece|retryPiece|downloadStart|matchSource|downloadOffer|downloadInitial|addDownload|downloadFile|downloadRestore|downloadPause|downloadResume|decrementDownloads|downloadFlipPosition|transferCompleted|downloadDecodeBinary|setTransferRetryTime|downloadCloseConnection|clearDownload)\(/,/^}/p' "$app/c/download" > "$work/partial-code.h"
+sed -En '/^enum \{ FETCH_TREE/p; /^(static )?(void|int) (downloadFinished|downloadExtent|downloadReady|downloadSlots|chooseHosts|startSingle|rangeStatus|releaseSockets|discardTree|startData|downloadPreparePoll|repairPiece|retryPiece|downloadStart|matchSource|downloadOffer|downloadInitial|addDownload|downloadFile|downloadRestore|downloadPause|downloadResume|decrementDownloads|downloadFlipPosition|transferCompleted|downloadDecodeBinary|setTransferRetryTime|downloadCloseConnection|clearDownload|transferLost)\(/,/^}/p' "$app"/c/{download,transfer} > "$work/partial-code.h"
 gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_partial.c" "$work"/{ranges,bandwidth,wire,thex,tth}.c "$work"/*.o -o "$work/test_partial"
 "$work/test_partial"
 sed -En '/^#define (ICON_STATISTICS |ICON_STATS_|IN |OUT |DESCRIPTOR_|NONDESCRIPTOR_)/p; /^struct stats(_gnet|_core)?$/,/^ *};/p' "$app/h/cocognut" > "$work/stats-types.h"
+sed -En '/^void (shortenedStringFromInt|sizeText)\(/,/^}/p' "$app/c/connection_lib" > "$work/size-code.h"
 sed '/^#include/d' "$app/c/stats" > "$work/stats-code.h"
 python3 - "$app/Templates,fec" > "$work/stats-icons.h" <<'EOF'
 import struct, sys

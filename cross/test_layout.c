@@ -38,7 +38,7 @@ typedef struct {
   } icondata;
 } icon_createblock;
 enum { icon_SPRITE = 2, icon_INDIRECTED = 256, iconbtype_CLICK = 3 };
-enum { GRIP = 48 };
+enum { GRIP = 48, SHARING, DLG_LABEL };
 enum { drag_RESIZEWINDOW = 2, drag_FIXEDBOX, pane2_FIXED = 1, pane2_MAINTOP = 2, pane2_PANETOP = 4,
        LEGACY = 0, SWI_Wimp_ResizeIcon };
 enum { ICON_GNUTELLANET = 1, ICON_UPLOADS, ICON_DOWNLOADS, ICON_SEARCH, ICON_MONITOR,
@@ -60,6 +60,8 @@ static struct reference {
     int current, searchicons;
     struct { int status; } array[1], upload[1];
     struct { int status, queued; } download[1];
+    struct { int dirs; } settings;
+    struct { int entries; } filestore;
   } gnet;
   struct { int entries; } monitor;
 } state, *ref = &state;
@@ -113,6 +115,14 @@ static os_error *Wimp_CreateIcon(icon_createblock *create, int *icon)
   assert(create->window == MAIN && !strcmp(create->icondata.data.indirectsprite.name, "resize"));
   *icon = GRIP;
   return NULL;
+}
+static const char *sharingLine;
+static int dialogIcon(int win, int x, int top, int width, char *text, int size, int kind)
+{
+  (void)x; (void)top; (void)width;
+  assert(win == MAIN && size == 80 && kind == DLG_LABEL);
+  sharingLine = text;
+  return SHARING;
 }
 static int Pane2_AddPane(int win, int pane, wimp_point *offset, wimp_point *size, int flags)
 {
@@ -259,10 +269,14 @@ static void checkOpen(void)
   layoutOpen(NULL);
   request(100, 1200, 1600, 800, -1);
   assert(!strcmp(headings[UPTITLE], "Uploads: Filename"));
+  assert(!strncmp(sharingLine, "Sharing nothing", 15));
+  ref->gnet.settings.dirs = 1;
+  ref->gnet.filestore.entries = 2;
   moveEdge(2, 1, 240);
   request(100, 1200, 960, 448, -1);
   assert(box.width == NARROWEST);
   assert(!strcmp(headings[UPTITLE], "Uploads"));
+  assert(!strcmp(sharingLine, "Sharing 2 files from 1 folder"));
   layoutRemove();
 }
 

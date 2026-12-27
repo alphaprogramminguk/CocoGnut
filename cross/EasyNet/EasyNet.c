@@ -316,6 +316,8 @@ static int tlsResult(struct entry *e, int result)
   if (result > 0)
     return result;
   error = SSL_get_error(e->tls, result);
+  if (error != SSL_ERROR_SYSCALL)
+    errno = 0; /* Not a socket error, so netGetError has none to give */
   if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
     return 0;
   return e->state = error == SSL_ERROR_ZERO_RETURN ? ENET_NOTCONNECTED : ENET_TLSFAILED;
@@ -668,7 +670,10 @@ int netSocketClosed(int sock)
   if (e->tls)
     return !SSL_pending(e->tls) && readStream(e, &c, 1, 1) < 0;
 
-  return recv(e->fd, &c, 1, MSG_PEEK) == 0;
+  if (recv(e->fd, &c, 1, MSG_PEEK))
+    return 0;
+  errno = 0;
+  return 1;
 }
 
 static int getAddress(int sock, int *ip, int *port, int remote)
@@ -728,7 +733,7 @@ char *netDecodeState(int state)
 
 char *netGetError(void)
 {
-  return strerror(errno);
+  return errno ? strerror(errno) : "by the other end";
 }
 
 void netDumpSocketList(int count)

@@ -89,11 +89,11 @@ BOOL desktopRedraw(event_pollblock *event, void *handle)
 static void rateText(char *text, unsigned int rate)
 {
   if (rate < 1024)
-    sprintf(text, "%uB/s", rate);
+    sprintf(text, "%u B/s", rate);
   else if (rate < 1048576)
-    sprintf(text, "%uK/s", rate / 1024);
+    sprintf(text, "%u KB/s", rate / 1024);
   else
-    sprintf(text, "%uM/s", rate / 1048576);
+    sprintf(text, "%u MB/s", rate / 1048576);
 }
 
 void desktopStatus(int num)
