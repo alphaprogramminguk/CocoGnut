@@ -3,6 +3,7 @@ extern BOOL desktopDrag(event_pollblock *event, void *handle);
 extern BOOL desktopRedraw(event_pollblock *event, void *handle);
 extern void desktopRefresh(void);
 extern void desktopTick(void);
+extern void desktopProgress(unsigned int now);
 extern void desktopStatus(int num);
 extern char desktopHosts[MAX_DOWNLOADS][16];
 extern char desktopInfo[MAX_DOWNLOADS][64];

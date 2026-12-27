@@ -7,6 +7,8 @@
 #include "layout.h"
 #include "gui_list.h"
 #include "download.h"
+#include "transfer.h"
+#include "gui_main.h"
 #include "search.h"
 
 char desktopHosts[MAX_DOWNLOADS][16];
@@ -118,6 +120,43 @@ void desktopStatus(int num)
   }
   else
     snprintf(desktopInfo[num], 64, "%u%%", percent);
+}
+
+// File writes and socket sends can happen many times between Wimp polls.
+// Publish the latest values, not every intermediate percentage.
+void desktopProgress(unsigned int now)
+{
+  static unsigned int last;
+  int i;
+  if (now - last < 25)
+    return;
+  last = now;
+  for (i = 0; i < MAX_DOWNLOADS; i++)
+  {
+    struct download *d = &ref->gnet.download[i];
+    if (!d->progressPending)
+      continue;
+    d->progressPending = FALSE;
+    if (d->status == STATUS_CHECKING && d->size)
+    {
+      char text[32];
+      sprintf(text, "Checking... %u%%", (unsigned int)(100ULL * d->checked / d->size));
+      if (strcmp(text, d->info))
+        setDownloadStatusText(i, text);
+    }
+    else if (d->status == STATUS_CONNECTED && !d->queued && !d->preparing &&
+        (d->ranges || d->binary == BINARY_YES))
+      transferProgress(i, ICON_DOWNLOADS, d->received, d->size);
+  }
+  for (i = 0; i < MAX_UPLOADS; i++)
+  {
+    struct upload *u = &ref->gnet.upload[i];
+    if (!u->progressPending)
+      continue;
+    u->progressPending = FALSE;
+    if (u->status == STATUS_CONNECTED && u->binary == BINARY_YES)
+      transferProgress(i, ICON_UPLOADS, u->currPos, u->rangeTo - u->rangeFrom);
+  }
 }
 
 void desktopTick(void)

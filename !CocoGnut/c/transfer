@@ -67,7 +67,7 @@ void transferProgress(int num, int type, unsigned int done,
 void transferConnectionPoll(int num, int type)
 {
   int         length, bufStatus, socket, binary, i;
-  static char buf[MAX_LINE];
+  static char buf[2 * MAX_LINE]; // Shared by headers and 16 KiB download batches
 
   if (type == ICON_DOWNLOADS)
   {
@@ -106,7 +106,9 @@ void transferConnectionPoll(int num, int type)
     struct download *d = type == ICON_DOWNLOADS ? &ref->gnet.download[num] : NULL;
     unsigned int before = d ? d->received : 0;
     int skipping = d && d->skip;
-    int left = READS_PER_POLL * sizeof(buf);
+    unsigned int started = d ? Time_Monotonic() : 0;
+    unsigned int remaining = d ? d->size - (before - d->skip) : 0;
+    int used = 0, left = READS_PER_POLL * MAX_LINE;
     if (d)
     {
       d->timeout += bandwidthWait(d->limited);
@@ -118,44 +120,53 @@ void transferConnectionPoll(int num, int type)
       }
       d->limited = FALSE;
     }
-    for (i = 0; i < READS_PER_POLL; i++)
+    for (i = 0; ; i++)
     {
-      length = socketReadData(socket, buf, left < (int)sizeof(buf) ? left : (int)sizeof(buf));
+      int want = sizeof(buf) - used;
+      if (want > MAX_LINE)
+        want = MAX_LINE;
+      if (want > left)
+        want = left;
+      if (d && remaining < (unsigned int)want)
+        want = remaining;
+
+      // Always allow one read. Drain the batch even on a time slice or error.
+      length = 0;
+      if (want && i < READS_PER_POLL && (!d || !i || Time_Monotonic() - started < 2))
+        length = socketReadData(socket, buf + used, want);
+      if (d && length > 0)
+      {
+        sourceReceived(&d->sources, d->push ? 0 : d->peer.ip, length);
+        left -= length;
+        remaining -= length;
+        if (downloadProgress(&d->bodyBytes, length))
+          timeoutReset(type, num);
+        used += length;
+      }
+
+      if (used && (length <= 0 || used == (int)sizeof(buf)))
+      {
+        downloadDecodeBinary(num, buf, used);
+        if (transferStatusNow(num, type) != STATUS_CONNECTED)
+          return;
+        used = 0;
+      }
 
       if (length < 0)
       {
         transferLost(num, type);
         return;
       }
-
-      if (length == 0)
+      if (!length)
       {
-        if (i == 0 && socketClosed(socket) > 0)
+        if (!i && socketClosed(socket) > 0)
         {
           transferCloseConnection(num, "Connection closed", TRUE, type);
           return;
         }
-
+        if (d)
+          d->limited = !left && i < READS_PER_POLL;
         break;
-      }
-
-      // Nobody has any more to say once we are uploading to them
-
-      if (d)
-      {
-        sourceReceived(&d->sources, d->push ? 0 : d->peer.ip, length);
-        left -= length;
-        if (downloadProgress(&d->bodyBytes, length))
-          timeoutReset(type, num);
-        downloadDecodeBinary(num, buf, length);
-
-        if (transferStatusNow(num, type) != STATUS_CONNECTED)
-          return;
-        if (!left)
-        {
-          d->limited = i + 1 < READS_PER_POLL;
-          break;
-        }
       }
     }
 
@@ -171,7 +182,7 @@ void transferConnectionPoll(int num, int type)
   // Headers. The '1' means that LF is the terminator. The length includes a
   // NUL, and any CR is still there
 
-  if (socketReadLine(socket, buf, sizeof(buf), 1, &bufStatus, &length) < 0)
+  if (socketReadLine(socket, buf, MAX_LINE, 1, &bufStatus, &length) < 0)
   {
     transferLost(num, type);
     return;

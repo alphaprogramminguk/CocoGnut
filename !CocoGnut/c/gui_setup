@@ -143,15 +143,8 @@ void setupMenus(icon_handle baricon)
     Event_Claim(event_USERMESSAGERECORDED, event_ANY,
                 event_ANY, message_UserMessage, ref);
 
-    // And null polls
-
-    // Make these handlers get called at the next null poll
-
-    Event_Claim(event_NULL, event_ANY, event_ANY,
-                poll, ref);
-
-    //Event_ClaimNullIdle(poll, 0, ref);
-    //Event_ClaimNullIdle(pollEverySecond, 0, ref);
+    // Keep null events unmasked. Only the outer event loop runs I/O.
+    Event_Claim(event_NULL, event_ANY, event_ANY, idleEvent, ref);
   #endif
 
   // Load in templates

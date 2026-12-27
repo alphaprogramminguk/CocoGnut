@@ -51,6 +51,7 @@ static void hashFinished(int success)
   assert(!finished && h->context == h->position);
   assert(!success || h->position == size);
   finished = success ? 1 : -1;
+  h->id = -1;
   free(h->buf);
   h->buf = NULL;
 }
@@ -75,46 +76,52 @@ static void start(unsigned int length)
 int main(void)
 {
   struct fileHash *h = &ref->gui.fileHash;
+  int i;
   start(1048576 + 17);
-  hashSecondPoll();
-  assert(!finished && h->position == 1048576 && icons == 1);
-  hashSecondPoll();
+  for (i = 1; i <= 4; i++) {
+    now = 25 * i;
+    hashPoll();
+    assert(!finished && h->position == 262144u * i && icons == (i == 4));
+  }
+  hashPoll();
   assert(finished == 1 && icons == 2);
 
   start(4 * 32768);
   now = UINT_MAX - 2;
-  cost = 2;
-  hashSecondPoll();
-  assert(!finished && reads == 3 && icons == 1);
-  hashSecondPoll();
+  cost = 1;
+  hashPoll();
+  assert(!finished && reads == 2 && icons == 1);
+  hashPoll();
+  assert(!finished && reads == 4 && icons == 1);
+  hashPoll();
   assert(finished == 1 && reads == 5);
 
   start(0);
-  hashSecondPoll();
+  hashPoll();
   assert(finished == 1 && reads == 1);
 
   start(100000);
   failRead = 2;
-  hashSecondPoll();
+  hashPoll();
   assert(finished == -1 && h->position == 32768 && reads == 2);
 
   start(MAX_FILESIZE);
   h->context = h->position = MAX_FILESIZE - 32768;
-  hashSecondPoll();
+  hashPoll();
   assert(finished == 1 && reads == 2);
 
   start(MAX_FILESIZE + 1);
   h->context = h->position = MAX_FILESIZE - 8;
-  hashSecondPoll();
+  hashPoll();
   assert(finished == -1 && reads == 1 && h->position == MAX_FILESIZE - 8);
 
   oom = 1;
   start(10);
-  hashSecondPoll();
+  hashPoll();
   assert(finished == -1 && !reads && allocations == 1);
   finished = 0;
   hashStart(2, "");
-  hashSecondPoll();
+  hashPoll();
   assert(finished == -1 && !reads && allocations == 1);
   return 0;
 }

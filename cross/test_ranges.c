@@ -24,6 +24,7 @@ static unsigned char sample[4 * RANGE_BYTES + 123], body[1024];
 static unsigned int bodySize;
 static int fetching, damage, truncateError;
 static int fragment, busyFirst, trickle;
+static int negotiating;
 static struct tthRoot root;
 static struct pieces *tree;
 
@@ -49,6 +50,11 @@ void closeSocket(int s)
 int socketCheckState(int s)
 {
   assert(replies[s].open);
+  if (negotiating) {
+    assert(s == (negotiating - 1) % 8);
+    negotiating++;
+    return 2;
+  }
   return 4;
 }
 
@@ -223,8 +229,10 @@ static int run(int count, enum rangeResult expected)
   memset(replies, 0, sizeof(replies));
   disk = prefix;
   for (tick = 0; tick < 200 && result == RANGE_MORE; tick++) {
+    unsigned int before = disk;
     result = rangesPoll(r, 0xfffffe00u + tick * 100, "test", HASH, 7, &received, &fallback,
                         tree, &s, NULL);
+    assert(disk < before || disk - before <= RANGE_BYTES);
     assert(received == disk);
     if (!drop && tick < 25)
       assert(received == prefix && requests <= count);
@@ -399,7 +407,9 @@ static void changeLimits(void)
                         &received, &fallback, NULL, &peers, &slots);
     if (tick == 2)
       assert(rangesSocket(r, hosts[3].ip) == 3 && opened == 3);
-    if (tick >= 13)
+    // All three connects now take three turns. The first full range
+    // to finish must release its slot rather than start another request.
+    if (tick >= 15 || replies[1].sent == RANGE_BYTES || replies[2].sent == RANGE_BYTES)
       assert(opened <= 2 && rangesReserved(r, NULL) <= 2);
     assert(disk == received);
   }
@@ -561,6 +571,15 @@ int main(void)
   assert(sourceResume(&s, a)->ip == hosts[0].ip);
   assert(!rangesStart(hosts, 2, 0, 999999));
   assert(rangesPoll(a, 0, "test", HASH, 7, &disk, out, NULL, NULL, NULL) == RANGE_MORE && opened == 8);
+  negotiating = 1;
+  for (i = 1; i <= 16; i++) {
+    assert(rangesPoll(a, i, "test", HASH, 7, &disk, out, NULL, NULL, NULL) == RANGE_MORE);
+    assert(negotiating == i + 1);
+  }
+  assert(rangesPoll(a, TIMEOUT_TRANS_CONNECT, "test", HASH, 7, &disk,
+                    out, NULL, &s, NULL) == RANGE_FAILED);
+  assert(!opened && negotiating == 17);
+  negotiating = 0;
   rangesFree(a);
   rangesFree(b);
   assert(!opened);

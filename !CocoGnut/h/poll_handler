@@ -1,6 +1,7 @@
 extern void connectStatus(int num, int status);
 extern void transferStatus(int num, int newstatus, int type);
 extern void serviceTransfers(int type);
-extern BOOL poll(event_pollblock *event, void *passed);
+extern BOOL idleEvent(event_pollblock *event, void *passed);
+extern void pollDesktop(void);
 extern BOOL pollEverySecond(int time);
 extern BOOL pollEveryFiveMinutes(int time);

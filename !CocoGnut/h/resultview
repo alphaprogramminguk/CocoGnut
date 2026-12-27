@@ -41,6 +41,9 @@ extern int resultGroup(const struct result *hits, int n, const struct wireHits *
                        const struct wireHit *hit);
 extern int resultRows(struct result *hits, int n, const struct resultFilter *filter,
                       int group, int sort, int *rows);
+// Requires the current view of hits[0..firstNew), with unchanged settings.
+extern int resultAppend(struct result *hits, int n, const struct resultFilter *filter,
+                        int group, int sort, int *rows, int firstNew, int oldRows);
 extern int resultSize(const char *text, long long *size, long long empty);
 
 #endif

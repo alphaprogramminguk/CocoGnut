@@ -36,7 +36,6 @@ static unsigned int Time_Monotonic(void) { return now; }
 #define debugRaw(...) ((void)0)
 #define transferProgress(...) ((void)0)
 #define processHeader(...) abort()
-#define transferLost(...) abort()
 #define uploadFillBuffer(...) abort()
 #define errorReport(...) abort()
 #define clearUpload(...) abort()
@@ -46,7 +45,29 @@ static unsigned int Time_Monotonic(void) { return now; }
 #define GUIlistRemoveRow(...) abort()
 #define checkWindowHeight(...) abort()
 #define streamFree(...) abort()
-#define downloadDecodeBinary(n, buf, len) (ref->gnet.download[n].received += (len))
+static int chunk, stopAfter, failure, ticks, retry, lost, decodes, input, decoded;
+static void downloadDecodeBinary(int n, char *buf, int len)
+{
+  struct download *d = &ref->gnet.download[n];
+  unsigned int skip = d->skip < (unsigned int)len ? d->skip : (unsigned int)len;
+  int i;
+  assert(!n && len > 0 && len <= 16384);
+  for (i = 0; i < len; i++)
+    assert((unsigned char)buf[i] == (unsigned char)decoded++);
+  decodes++;
+  d->skip -= skip;
+  d->received += len - skip;
+  assert(d->received <= d->size);
+  if (retry)
+    d->status = STATUS_RESERVED;
+  else if (d->received == d->size)
+    d->status = STATUS_STOPPED;
+}
+static void transferLost(int n, int type)
+{
+  assert(!n && type == ICON_DOWNLOADS && failure && decoded == input);
+  lost++;
+}
 
 static void transferCloseConnection(int num, char *reason, int retry, int type)
 {
@@ -76,9 +97,17 @@ int socketSendData(int socket, void *buf, int length)
 
 int socketReadData(int socket, void *buf, int length)
 {
+  int i;
   assert(!socket && buf && length > 0);
   reads++;
-  return stalled ? 0 : length;
+  now += ticks;
+  if (stalled || (stopAfter && reads > stopAfter))
+    return failure ? -1 : 0;
+  if (chunk && length > chunk)
+    length = chunk;
+  for (i = 0; i < length; i++)
+    ((unsigned char *)buf)[i] = input++;
+  return length;
 }
 
 void closeSocket(int socket) { assert(socket == 9); closed++; }
@@ -333,6 +362,70 @@ static void schedule(void)
   assert(d->status == STATUS_CONNECTING && d->sources.score[0].cooling);
 }
 
+static void batches(void)
+{
+  struct download *d = ref->gnet.download;
+  memset(d, 0, sizeof(*d));
+  d->status = STATUS_CONNECTED;
+  d->binary = BINARY_YES;
+  d->size = 1000000;
+  d->push = TRUE;
+  bandwidthSet(0, 0);
+  stalled = reads = decodes = decoded = input = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 8 && decodes == 4 && decoded == 65536 && !d->limited);
+
+  chunk = 700;
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 8 && decodes == 1 && decoded == 65536 + 5600);
+  assert(d->bodyBytes == 1400 && d->sources.push.bytes == d->received);
+
+  bandwidthSet(2, 0);
+  bandwidthPoll(now += 100, 1, 0);
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 3 && decodes == 1 && decoded == 65536 + 5600 + 2048 && d->limited);
+  assert(!bandwidthGrant(BW_DOWN, 1));
+  bandwidthSet(0, 0);
+
+  now = 0xffffffffu;
+  ticks = 1;
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 2 && decodes == 1 && decoded == input && now == 1 && !d->limited);
+  ticks = 3;
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 1 && decodes == 1 && decoded == input);
+
+  ticks = reads = decodes = 0;
+  stopAfter = 2;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 3 && decodes == 1 && decoded == input && !lost);
+  failure = 1;
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 3 && decodes == 1 && lost == 1 && d->received == (unsigned int)input);
+  retry = 1;
+  reads = decodes = 0;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 3 && decodes == 1 && lost == 1 && d->status == STATUS_RESERVED);
+  stopAfter = failure = chunk = reads = decodes = 0;
+  d->status = STATUS_CONNECTED;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 2 && decodes == 1 && d->status == STATUS_RESERVED);
+
+  retry = reads = decodes = 0;
+  d->status = STATUS_CONNECTED;
+  d->size = 0xfffffffeu;
+  d->received = d->size - 1;
+  d->skip = 16384;
+  transferConnectionPoll(0, ICON_DOWNLOADS);
+  assert(reads == 3 && decodes == 2 && !d->skip && d->received == d->size);
+  assert(d->status == STATUS_STOPPED && decoded == input && d->sources.push.bytes == (unsigned int)input);
+}
+
 int main(void)
 {
   struct upload *u = ref->gnet.upload;
@@ -358,6 +451,7 @@ int main(void)
   // Two files sharing 1 KiB/s: the 4 KiB progress window takes eight
   // seconds, longer than the five-second peer timeout. Then stop sending.
   d->binary = BINARY_YES;
+  d->size = 1000000;
   d->status = STATUS_CONNECTED;
   d->sources.count = 1;
   d->peer.ip = d->sources.host[0].ip = 1;
@@ -384,6 +478,7 @@ int main(void)
   schedule();
   repair();
   startup();
+  batches();
   puts("Transfer poll tests passed");
   return 0;
 }

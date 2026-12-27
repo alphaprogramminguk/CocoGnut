@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "resultview.h"
 
 static struct result r[5000];
@@ -27,10 +28,79 @@ static void add(int n, char *name, const char *hash, long long size)
   assert(resultGroup(r, n + 1, &host, &hit) == -1);
 }
 
-int main(void)
+// Compare every packet with a fresh view, including the scratch state used by
+// selection, group toggles and the next packet.
+static void packets(void)
+{
+  static struct result full[160];
+  int expected[160], i, sort, group, n, count, end, j;
+  for (group = 0; group <= 1; group++)
+    for (sort = -4; sort <= 4; sort++)
+    {
+      count = 0;
+      for (n = 0; n < 160; n = end)
+      {
+        end = n + 1 + n % 9;
+        if (end > 160)
+          end = 160;
+        for (i = n; i < end; i++)
+        {
+          struct result *hit = r + i;
+          memset(hit, 0, sizeof(*hit));
+          hit->group = i == 7 || i == 8 ? 1 : i % 11 == 10 ? 0 : i;
+          hit->expanded = i == 1;
+          hit->selected = 1;
+          hit->flagBusy = i % 13 == 0;
+          hit->size = hit->group % 7;
+          hit->ip = i * 53;
+          hit->filename = hit->localname = i % 3 ? "Bee" : "Ant";
+          strcpy(hit->statusLabel, i % 5 ? "-" : "Shared");
+          full[i] = *hit;
+        }
+        count = resultAppend(r, end, &filter, group, sort, rows, n, count);
+        assert(count == resultRows(full, end, &filter, group, sort, expected));
+        assert(!memcmp(rows, expected, count * sizeof(*rows)));
+        for (j = 0; j < end; j++)
+          assert(r[j].row == full[j].row && r[j].first == full[j].first &&
+                 r[j].count == full[j].count && r[j].selected == full[j].selected);
+      }
+    }
+}
+
+// Optional host profile: identical 10-hit packets, rebuilding or appending.
+static void profile(void)
+{
+  int i, n, count, append, sort;
+  static char names[5000][24];
+  for (i = 0; i < 5000; i++)
+  {
+    sprintf(names[i], "File %04d", i * 193 % 5000);
+    r[i].filename = r[i].localname = names[i];
+    r[i].group = i % 4 ? i : 0;
+  }
+  for (sort = 0; sort <= 1; sort++)
+    for (append = 0; append <= 1; append++)
+    {
+      clock_t start = clock();
+      count = 0;
+      for (n = 0; n < 5000; n += 10)
+        count = append ? resultAppend(r, n + 10, &filter, 1, sort, rows, n, count)
+                       : resultRows(r, n + 10, &filter, 1, sort, rows);
+      assert(count == 3751);
+      printf("%s %s: %.3f ms\n", sort ? "Name" : "Arrival", append ? "append" : "rebuild",
+             1000.0 * (clock() - start) / CLOCKS_PER_SEC);
+    }
+}
+
+int main(int argc, char **argv)
 {
   long long size;
   int i, j;
+  if (argc == 2 && !strcmp(argv[1], "--profile"))
+  {
+    profile();
+    return 0;
+  }
   assert(resultRows(NULL, 0, &filter, 1, 1, rows) == 0);
   resultNames(r, "same", "same");
   assert(r->filename && r->filename == r->localname && !strcmp(r->filename, "same"));
@@ -96,6 +166,8 @@ int main(void)
   assert(resultSize("9223372036854775807", &size, 0) && size == LLONG_MAX);
   assert(!resultSize("9223372036854775808", &size, 0));
   assert(!resultSize("-1", &size, 0) && !resultSize("2x", &size, 0));
+  filter.available = 1;
+  packets();
   puts("Search result view passed");
   return 0;
 }

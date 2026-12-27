@@ -1139,6 +1139,7 @@ void setDownloadStatusText(int num, char string[])
 
   download = &ref->gnet.download[num];
 
+  download->progressPending = FALSE;
   copyText(download->info, sizeof(download->info), string);
   desktopStatus(num);
 
@@ -1168,6 +1169,7 @@ void setTransferStatusText(int num, char string[], int type)
   switch (type)
   {
     case ICON_DOWNLOADS:
+      ref->gnet.download[num].progressPending = FALSE;
       info = ref->gnet.download[num].info;
       icon = ref->gnet.download[num].icon + ICONLIST_DOWNLOADS - 1;
 
@@ -1181,6 +1183,7 @@ void setTransferStatusText(int num, char string[], int type)
       break;
 
     case ICON_UPLOADS:
+      ref->gnet.upload[num].progressPending = FALSE;
       info = ref->gnet.upload[num].info;
       icon = ref->gnet.upload[num].icon + ICONLIST_UPLOADS - 1;
 

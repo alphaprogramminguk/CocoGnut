@@ -1,4 +1,4 @@
-// Handles all connections from a null poll
+// Cooperative network and disc service between Wimp events
 
 #include "cocognut.h"
 #include "poll_handler.h"
@@ -234,51 +234,37 @@ void serviceTransfers(int type)
   }
 }
 
-BOOL poll(event_pollblock *event, void *passed)
+BOOL idleEvent(event_pollblock *event, void *passed)
 {
-  int              i, status, arraysize, time;
-  static int       prevPollSecond = 0;
+  return TRUE;
+}
+
+static int serviceNetwork(void)
+{
+  int              i, status, arraysize, checking;
+  unsigned int     time;
+  static unsigned int lastSecond;
+  static int       started;
   struct gnet      *slot;
-  struct reference *ref;
-
-  /*
-    Called all the time. In RISC OS, this is done by catching null
-    Wimp_Polls. Otherwise, a main loop could be do { poll() } while (!quit);
-
-       1. See if any gnet connections need servicing
-       2. See if any transfers need servicing
-  */
-
-  // If we haven't set up yet, then exit this routine
 
   #ifdef DEBUG_ONLYSTARTUP
-    return TRUE;
+    return FALSE;
   #endif
 
-  ref       = (struct reference *)passed;
-  arraysize = ref->gnet.gnetarraysize;
-
   if (!ref->gnet.settings.setup)
-    return TRUE;
+    return FALSE;
 
   time = Time_Monotonic();
-
-  // 0. Make sure we get called again, for a null poll, in 5cs, so we
-  //    get up to 20 null polls per second max
-
-  // Event_ClaimNullIdleInterval(poll, 5, ref);
-
-  // 0b. Call pollEverySecond if it hasn't been called for at least one
-  //     second
-
-  if (time >= prevPollSecond)
+  if (!started || time - lastSecond >= 100)
   {
+    started = TRUE;
+    lastSecond = time;
     pollEverySecond(time);
-    prevPollSecond = time + 100;
   }
 
   // 1. See if any gnet connections need servicing
 
+  arraysize = ref->gnet.gnetarraysize;
   for (i = 0; i < arraysize; i++)
   {
     slot = &ref->gnet.array[i];
@@ -323,9 +309,50 @@ BOOL poll(event_pollblock *event, void *passed)
   transferBudgets(Time_Monotonic());
   serviceTransfers(ICON_DOWNLOADS);
   serviceTransfers(ICON_UPLOADS);
-  downloadCheckPoll();
+  checking = downloadCheckPoll();
+  #ifdef ENABLE_DATABASE
+  {
+    static unsigned int lastHash;
+    unsigned int now = Time_Monotonic();
+    // Give transfers priority, but don't starve the shared-file index.
+    if (ref->gui.fileHash.id != -1 && now - lastHash >= 25 &&
+        (now - time < 2 || now - lastHash >= 100))
+    {
+      lastHash = now;
+      hashPoll();
+    }
+  }
+  #endif
+  desktopProgress(Time_Monotonic());
+  return checking;
+}
 
-  return(TRUE);
+void pollDesktop(void)
+{
+  static unsigned int last, delay = 5, lastData;
+  static int active;
+  unsigned int elapsed = Time_Monotonic() - last;
+  unsigned long long down, up;
+  int checking;
+
+  // DeskLib starts a new relative wait after every click or redraw. Keep
+  // the original deadline instead, without catching up missed polls.
+  Event_PollIdle(elapsed < delay ? delay - elapsed : 0);
+  if (ref->quit || (unsigned int)Time_Monotonic() - last < delay)
+    return;
+  down = bandwidthTotal(BW_DOWN)->bytes;
+  up = bandwidthTotal(BW_UP)->bytes;
+  checking = serviceNetwork();
+  last = Time_Monotonic();
+  // Keep the shorter wait across short gaps between successive ranges.
+  if (down != bandwidthTotal(BW_DOWN)->bytes || up != bandwidthTotal(BW_UP)->bytes)
+  {
+    lastData = last;
+    active = TRUE;
+  }
+  else if (last - lastData >= 25)
+    active = FALSE;
+  delay = checking || active ? 2 : 5;
 }
 
 BOOL pollEverySecond(int time)
@@ -333,12 +360,14 @@ BOOL pollEverySecond(int time)
   // This function is called every second
 
   int              status, i;
-  static int       prevPollFiveMinutes = 0, lighton = 1;
+  static int       started, lighton = 1;
+  static unsigned int lastFiveMinutes;
 
-  if (time >= prevPollFiveMinutes)
+  if (!started || (unsigned int)time - lastFiveMinutes >= 5 * 60 * 100)
   {
+    started = TRUE;
+    lastFiveMinutes = time;
     pollEveryFiveMinutes(time);
-    prevPollFiveMinutes = time + 5 * 60 * 100;
   }
 
   // Functions which need to be called every second:
@@ -346,6 +375,17 @@ BOOL pollEverySecond(int time)
   // 1. Service any queued downloads (retrying)
 
   transferSecondPoll();
+  for (i = 0; i < ref->gnet.gnetarraysize; i++)
+  {
+    struct gnet *slot = &ref->gnet.array[i];
+    if (slot->countersChanged)
+    {
+      slot->countersChanged = FALSE;
+      if (slot->status == STATUS_CONNECTED && slot->binary == BINARY_YES &&
+          slot->type != GNET_GWEBCACHE)
+        updateSentReceived(i);
+    }
+  }
   desktopTick();
 
   // 2. Replace any lost connections, and find more hosts if necessary
@@ -384,19 +424,12 @@ BOOL pollEverySecond(int time)
   if (ref->win.splash != NULL && ref->gnet.settings.splashRemove <= time)
     removeSplash();
 
-  // 5. Service any hashing in progress
-
-  #ifdef ENABLE_DATABASE
-    if (ref->gui.fileHash.id != -1)
-      hashSecondPoll();
-  #endif
-
-  // 6. Poll the firewall detection handler
+  // 5. Poll the firewall detection handler
 
   if (ref->gnet.firewallChecking)
     firewallSecondPoll(time);
 
-  // 7. Update the status lights if necessary
+  // 6. Update the status lights if necessary
 
   #ifdef ENABLE_PRO
     updateStatusIconGnutella(lighton);

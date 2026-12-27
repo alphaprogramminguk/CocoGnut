@@ -178,8 +178,7 @@ static void rangeStatus(int num)
   struct download *d = &ref->gnet.download[num];
   char text[64];
   int count = rangesActive(d->ranges);
-  snprintf(text, sizeof(text), "%d source%s, %.1f%%", count,
-           count == 1 ? "" : "s", d->received * 100.0 / d->size);
+  snprintf(text, sizeof(text), "%d source%s", count, count == 1 ? "" : "s");
   setDownloadStatusText(num, text);
 }
 
@@ -438,8 +437,10 @@ void downloadRangesPoll(int num)
   switch (result)
   {
     case RANGE_MORE:
-      if (before != d->received || count != rangesActive(d->ranges))
+      if (count != rangesActive(d->ranges))
         rangeStatus(num);
+      else if (before != d->received)
+        d->progressPending = TRUE;
       break;
     case RANGE_DONE:
       downloadCloseConnection(num, "Completed", FALSE);
@@ -1015,18 +1016,19 @@ static void downloadCheckFailed(int num)
         download->filename);
 }
 
-void downloadCheckPoll(void)
+int downloadCheckPoll(void)
 {
   // Called by each poll. Compares one finished download with its hash, for a
   // short time so that the desktop keeps working
 
-  static unsigned char buf[65536];
+  static unsigned char buf[32768];
   static SHA1_CTX      context;
   static struct tth    tiger;
   unsigned char        root[24];
   unsigned char        digest[20];
-  char                 hash[WIRE_SHA1], text[32];
-  int                  i, num = -1, length, percent, start;
+  char                 hash[WIRE_SHA1];
+  int                  i, num = -1, length;
+  unsigned int         start;
   struct download      *download;
 
   // Continue with the one that is open, or start the first
@@ -1041,7 +1043,7 @@ void downloadCheckPoll(void)
   }
 
   if (num == -1)
-    return;
+    return FALSE;
 
   download = &ref->gnet.download[num];
 
@@ -1055,11 +1057,10 @@ void downloadCheckPoll(void)
     if (download->file == 0)
     {
       downloadCloseConnection(num, "Could not open file", FALSE);
-      return;
+      return FALSE;
     }
   }
 
-  percent = download->checked * 100.0 / download->size;
   start   = Time_Monotonic();
 
   do
@@ -1069,7 +1070,7 @@ void downloadCheckPoll(void)
     if (length < 0)
     {
       downloadCloseConnection(num, "Could not read file", FALSE);
-      return;
+      return FALSE;
     }
 
     if (download->sources.root.present == 2)
@@ -1077,19 +1078,12 @@ void downloadCheckPoll(void)
     SHA1Update(&context, buf, length);
     download->checked += length;
   }
-  while (length == sizeof(buf) && Time_Monotonic() - start < 4);
+  while (length == sizeof(buf) && Time_Monotonic() - start < 2);
 
   if (length == sizeof(buf))
   {
-    i = download->checked * 100.0 / download->size;
-
-    if (i != percent)
-    {
-      sprintf(text, "Checking... %d%%", i);
-      setDownloadStatusText(num, text);
-    }
-
-    return;
+    download->progressPending = TRUE;
+    return TRUE;
   }
 
   bigClose(download->file);
@@ -1101,7 +1095,7 @@ void downloadCheckPoll(void)
   if (download->checked != download->size || strcmp(hash, download->sha1))
   {
     downloadCheckFailed(num);
-    return;
+    return FALSE;
   }
   if (download->sources.root.present == 2)
   {
@@ -1109,10 +1103,11 @@ void downloadCheckPoll(void)
     if (memcmp(download->sources.root.bytes, root, sizeof(root)))
     {
       downloadCloseConnection(num, "Wrong Tiger tree root", FALSE);
-      return;
+      return FALSE;
     }
   }
   transferCompleted(num);
+  return FALSE;
 }
 
 void downloadDecodeBinary(int num, char *buf, int length)
@@ -1151,7 +1146,7 @@ void downloadDecodeBinary(int num, char *buf, int length)
       return;
   }
 
-  transferProgress(num, ICON_DOWNLOADS, download->received, download->size);
+  download->progressPending = TRUE;
 
   // Simply closing the connection will make it recognise that it is complete
 

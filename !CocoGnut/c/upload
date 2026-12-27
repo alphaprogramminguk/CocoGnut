@@ -683,7 +683,7 @@ void uploadPoll(int num)
     upload->currPos += sent;
     upload->bufPos  += sent;
 
-    transferProgress(num, ICON_UPLOADS, upload->currPos, total);
+    upload->progressPending = TRUE;
   }
 
   if (upload->currPos == total)

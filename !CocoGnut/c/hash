@@ -11,7 +11,7 @@
 #ifdef ENABLE_DATABASE
 
 #define HASH_CHUNK (32 * 1024)
-#define HASH_POLL_BYTES (1024 * 1024)
+#define HASH_POLL_BYTES (256 * 1024)
 
 void hashScanAndStart(void)
 {
@@ -123,7 +123,7 @@ void hashStart(int ID, char *filename)
 
   if (ref->gui.fileHash.file == 0)
   {
-    // hashSecondPoll sees this, and goes on to the next file
+    // hashPoll sees this, and goes on to the next file
 
     debug(DEBUG_FILESTORE, DEBUG_ERROR, "Hash: Could not open %s\n",
           filename);
@@ -194,12 +194,13 @@ void hashFinished(int success)
   hashScanAndStart();
 }
 
-void hashSecondPoll(void)
+void hashPoll(void)
 {
-  // Called every second to continue hashing on any files
+  // Spread the old 1 MiB burst over four turns. Keep the indicator at 1 Hz.
 
   unsigned int    start;
   static int      lighton = 1;
+  static unsigned int lastLight;
   int             total = 0;
   struct fileHash *fileHash;
 
@@ -234,12 +235,16 @@ void hashSecondPoll(void)
       break;
     }
   }
-  while (total < HASH_POLL_BYTES && Time_Monotonic() - start < 5);
+  while (total < HASH_POLL_BYTES && Time_Monotonic() - start < 2);
 
   // Update GUI status icon
 
-  updateStatusIconShare(lighton);
-  lighton = !lighton;
+  if (fileHash->id == -1 || start - lastLight >= 100)
+  {
+    updateStatusIconShare(lighton);
+    lighton = !lighton;
+    lastLight = start;
+  }
 }
 
 #endif

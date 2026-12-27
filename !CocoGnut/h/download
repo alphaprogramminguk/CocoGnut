@@ -24,4 +24,4 @@ extern void downloadHeader(int num, const char *header, const char *data);
 extern void downloadHeadersReceived(int num);
 extern void downloadGIVReceived(int num, char *line);
 extern void queuePoll(void);
-extern void downloadCheckPoll(void);
+extern int downloadCheckPoll(void);

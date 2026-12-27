@@ -43,9 +43,11 @@ static void rebuild(int firstNew)
   int i;
   struct search *s;
   struct resultFilter f = filter;
-  rowCount = 0;
   if (!ref->gnet.searches)
+  {
+    rowCount = 0;
     return;
+  }
   s = &ref->gnet.search[ref->gnet.selectedsearch];
   if (f.available < 0)
     f.available = options.hideUnavailable;
@@ -53,7 +55,8 @@ static void rebuild(int firstNew)
   if (abs(s->sort) == 4)
     for (i = firstNew; i < s->results; i++)
       statusLabel(&s->array[i]);
-  rowCount = resultRows(s->array, s->results, &f, options.group, s->sort, rows);
+  rowCount = resultAppend(s->array, s->results, &f, options.group, s->sort,
+                          rows, firstNew, firstNew ? rowCount : 0);
 }
 
 void searchStatusChanged(void)

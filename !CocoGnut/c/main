@@ -10,6 +10,7 @@
 #include "layout.h"
 #include <swis.h>
 #include "main.h"
+#include "poll_handler.h"
 #include "magnetio.h"
 
 #include "connection_lib.h"
@@ -104,7 +105,7 @@ int main(int argc, char **argv)
   magnetStartup(baricon, argc, argv);
 
   while (!ref->quit)
-    Event_PollIdle(5);
+    pollDesktop();
 
   shutdown();
 

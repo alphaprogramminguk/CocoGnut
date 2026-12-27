@@ -56,8 +56,10 @@ for n in poll ranges upload; do
   "$work/test_$n"
 done
 sed -En '/^#define MAX_FILESIZE /p; /^  struct fileHash$/,/^ *};/p' "$app/h/cocognut" > "$work/hash-types.h"
-sed -En '/^#define HASH_/p; /^void (hashStart|hashSecondPoll)\(/,/^}/p' "$app/c/hash" > "$work/hash-code.h"
-for n in layout bg_file diagnostics peer_tls hash; do
+sed -En '/^#define HASH_/p; /^void (hashStart|hashPoll)\(/,/^}/p' "$app/c/hash" > "$work/hash-code.h"
+sed -En '/^void (pollDesktop|desktopProgress)\(/,/^}/p' "$app"/c/{poll_handler,desktop} > "$work/desktop-code.h"
+sed -n '/^int downloadCheckPoll(/,/^}/p' "$app/c/download" > "$work/check-code.h"
+for n in layout bg_file diagnostics peer_tls hash desktop check; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" -o "$work/test_$n"
   "$work/test_$n"
 done

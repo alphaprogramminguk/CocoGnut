@@ -285,7 +285,7 @@ struct ranges
   struct chunk *order[MAX_SOURCES]; // Stable worker pointers even when growing
   struct worker workers[MAX_SOURCES];
   unsigned int size, next, switched;
-  int count, busy, started;
+  int count, busy, started, connectTurn;
 };
 
 static int buffers;
@@ -521,22 +521,28 @@ static int service(struct ranges *r, struct worker *w, unsigned int now,
   }
   if (w->phase == BODY)
   {
+    unsigned int left = c->end - c->start - w->bytes;
+    void *dest;
     grant = bandwidthNext(&r->split);
     if (!grant)
     {
       w->sample.last = now;
       return 1;
     }
-    length = socketReadData(w->socket, buf, grant);
+    // Read directly into the range except at a short tail, where we still
+    // want to detect an overlong reply without overrunning the allocation.
+    dest = (unsigned int)grant <= left ? (void *)(c->data + w->bytes) : buf;
+    length = socketReadData(w->socket, dest, grant);
     w->limited = length == grant && grant < (int)sizeof(buf);
     if (length >= 0)
       sourceObserve(sources, w->host.ip, &w->sample, now, length, w->limited);
     if (length <= 0)
       return length == 0 && !socketClosed(w->socket);
     sourceReceived(sources, w->host.ip, length);
-    if ((unsigned int)length > c->end - c->start - w->bytes)
+    if ((unsigned int)length > left)
       return 0;
-    memcpy(c->data + w->bytes, buf, length);
+    if (dest == buf)
+      memcpy(c->data + w->bytes, buf, length);
     w->bytes += length;
     if (downloadProgress(&w->progress, length))
       w->deadline = now + timeout;
@@ -690,13 +696,29 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
   struct worker *w, *whole = NULL;
   struct chunk *c;
   int readers = rangesReaders(r);
+  int connect = -1;
 
   if (readers)
     bandwidthSplit(&r->split, bandwidthGrant(BW_DOWN, readers * 8192), readers);
 
+  // Several TLS handshakes in one turn can freeze a slow desktop. Rotate
+  // pending connections, without delaying workers already moving data.
+  for (i = 0; i < r->count; i++)
+  {
+    j = r->connectTurn++;
+    if (r->connectTurn == r->count)
+      r->connectTurn = 0;
+    if (r->workers[j].phase == CONNECT && (int)(now - r->workers[j].deadline) < 0)
+    {
+      connect = j;
+      break;
+    }
+  }
   for (i = 0; i < r->count; i++)
   {
     w = &r->workers[i];
+    if (w->phase == CONNECT && i != connect && (int)(now - w->deadline) < 0)
+      continue;
     if (w->chunk)
     {
       ok = service(r, w, now, version, hash, sources);
@@ -730,7 +752,8 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
   // verifier after this poll; do not commit against it in the meantime.
   if (sources && sources->ignoreHints)
     pieces = NULL;
-  while (r->order[0]->state == READY)
+  // Don't give a slow disc a whole window to write in one Wimp turn.
+  if (r->order[0]->state == READY)
   {
     c = r->order[0];
     if (c->start != *received)
@@ -748,8 +771,6 @@ enum rangeResult rangesPoll(struct ranges *r, unsigned int now,
     nextChunk(r, c);
     memmove(r->order, r->order + 1, (r->count - 1) * sizeof(*r->order));
     r->order[r->count - 1] = c;
-    if (pieces)
-      break; // At most 64 KiB of Tiger hashing per poll
   }
   if (slots)
   {

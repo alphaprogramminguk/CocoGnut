@@ -32,7 +32,8 @@ int resultGroup(const struct result *hits, int n, const struct wireHits *host,
     const struct result *r = hits + i;
     if (r->size != hit->size)
       continue;
-    if (hit->sha1[0] && !strcmp(r->sha1, hit->sha1))
+    // Once grouped, only duplicate detection still needs the rest of the hits.
+    if (group == n && hit->sha1[0] && !strcmp(r->sha1, hit->sha1))
       group = r->group;
     if (r->ip == host->ip && r->port == host->port &&
         r->index == (int)hit->index && !strcmp(r->filename, hit->name))
@@ -111,8 +112,18 @@ static int compare(const void *left, const void *right)
 int resultRows(struct result *hits, int n, const struct resultFilter *filter,
                int group, int sort, int *rows)
 {
-  int i, heads = 0, total = 0;
-  for (i = 0; i < n; i++)
+  return resultAppend(hits, n, filter, group, sort, rows, 0, 0);
+}
+
+// A packet normally adds heads or increments collapsed groups. Only reconsider
+// the old rows when adding children or changing a source-count sort key.
+int resultAppend(struct result *hits, int n, const struct resultFilter *filter,
+                 int group, int sort, int *rows, int firstNew, int oldRows)
+{
+  int i, heads = oldRows, total = oldRows, changed = oldRows;
+  table = hits;
+  order = sort;
+  for (i = firstNew; i < n; i++)
   {
     struct result *r = hits + i;
     struct result *key = hits + (group ? r->group : i);
@@ -125,25 +136,52 @@ int resultRows(struct result *hits, int n, const struct resultFilter *filter,
     }
     if (key->first < 0)
     {
+      int pos = heads;
       key->first = i;
-      rows[heads++] = i;
+      r->count = 1;
+      if (firstNew && sort)
+      {
+        int end = heads;
+        pos = 0;
+        while (pos < end)
+        {
+          int mid = (pos + end) / 2;
+          int head = group ? hits[hits[rows[mid]].group].first : rows[mid];
+          if (compare(&head, &i) < 0)
+            pos = mid + 1;
+          else
+            end = mid;
+        }
+        memmove(rows + pos + 1, rows + pos, (heads - pos) * sizeof(*rows));
+        if (pos < changed)
+          changed = pos;
+      }
+      rows[pos] = i;
+      heads++;
       total++;
     }
-    else if (key->expanded)
-      total++;
     else
-      r->selected = 0;
+    {
+      if (firstNew && (key->expanded || abs(sort) == 3))
+        return resultRows(hits, n, filter, group, sort, rows);
+      hits[key->first].count++;
+      if (key->expanded)
+        total++;
+      else
+        r->selected = 0;
+    }
     // Link backwards, so the sorted head list can expand in place.
     r->next = key->next;
     key->next = i;
-    hits[key->first].count++;
+  }
+  if (firstNew)
+  {
+    for (i = changed; i < total; i++)
+      hits[rows[i]].row = i;
+    return total;
   }
   if (sort)
-  {
-    table = hits;
-    order = sort;
     qsort(rows, heads, sizeof(*rows), compare);
-  }
   i = total;
   while (heads)
   {

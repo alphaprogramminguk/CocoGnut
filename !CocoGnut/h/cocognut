@@ -324,6 +324,7 @@ struct gnet
     int      received;       // Number of descriptors received
     int      sent;           // Number of descriptors sent
     int      dropped;        // Number of descriptors dropped
+    char     countersChanged;
 
     // GUI information
 
@@ -677,6 +678,7 @@ struct download
     char   queued;            // Is this download currently queued?
     char   paused;
     char   limited;           // Filled the last restricted allowance
+    char   progressPending;
     int    retry;             // Time when we next must retry
     int    retries;           // How many retries we've had
 
@@ -737,6 +739,7 @@ struct upload
     unsigned int currPos;     // #bytes of the range that were sent
     struct meter meter;
     char   limited;
+    char   progressPending;
 
     // Upload buffer
 

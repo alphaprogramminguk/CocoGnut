@@ -60,11 +60,8 @@ static void pollMessages(int num)
       if (!stillConnected(num) || slot->close_now[0] != 0)
         return;
 
-      if (Time_Monotonic() - start >= TIME_PER_POLL)
-      {
-        updateSentReceived(num);
+      if ((unsigned int)Time_Monotonic() - start >= TIME_PER_POLL)
         return;
-      }
     }
 
     if (length < 0)
@@ -72,9 +69,6 @@ static void pollMessages(int num)
       closeConnection(num, "Lost Sync");
       return;
     }
-
-    if (i > 0)
-      updateSentReceived(num);
 
     if (i == READS_PER_POLL)
       return;
@@ -363,6 +357,7 @@ void decodeDescriptor(int num, const unsigned char *message, int length)
   wireReadHeader(&r, &head);
 
   gnet->received++;
+  gnet->countersChanged = TRUE;
 
   switch (head.type)
   {
@@ -604,7 +599,7 @@ int sendMessage(int num, struct wireWriter *w)
 
   sendData(num, w->data, length);
   incrementSent(&ref->gnet.array[num]);
-  updateSentReceived(num);
+  ref->gnet.array[num].countersChanged = TRUE;
 
   return TRUE;
 }
