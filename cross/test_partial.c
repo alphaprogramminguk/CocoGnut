@@ -422,6 +422,7 @@ static void prefixes(void)
       continue;
     }
     again(); /* Also checks that ranges from the old length have gone. */
+    assert(!d->ranges);
     assert(d->status == STATUS_CONNECTED && d->received == PIECE && lowest == PIECE);
     finish();
   }
