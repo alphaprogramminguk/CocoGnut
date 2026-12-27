@@ -500,7 +500,7 @@ BOOL menu_choice(event_pollblock *event, void *passed)
     switch (event->data.selection[0])
     {
       case 1: // Help
-        E(OS_CLI("Filer_Run <CocoGnut$Help>"));
+        E(OS_CLI("Filer_Run <CocoGnut$Dir>.!Help"));
         break;
 
       case 2: // Configure
@@ -778,7 +778,7 @@ BOOL infoWarning(event_pollblock *event, void *ref)
                "Gnutella Servent");
   Icon_SetText(((dialog2_block *)ref)->window, 3, "Marc Warne");
   Icon_SetText(((dialog2_block *)ref)->window, 10,
-               "© 2005 Alpha Programming");
+               "© 2026 Alpha Programming");
   Icon_SetText(((dialog2_block *)ref)->window, 4, VERSION_DATE);
 
   return(TRUE);
@@ -1374,13 +1374,18 @@ BOOL message_URLOpen(event_pollblock *event, void *ref)
 {
   // Called when no URL handler is loaded
 
+  char alias[256];
+
   // Only the bounce of our own home page request can start a task.
   if (event->type != event_USERMESSAGEACK || !urlReference ||
       event->data.message.header.myref != urlReference)
     return FALSE;
 
   urlReference = 0;
-  Wimp_StartTask("URLOpen_https " HOME_URL);
+  if (!OS_ReadVarVal("Alias$URLOpen_https", alias, sizeof(alias)))
+    errorReport(0, "You need a web browser to open the CocoGnut website, " HOME_URL);
+  else
+    Wimp_StartTask("URLOpen_https " HOME_URL);
   return TRUE;
 }
 

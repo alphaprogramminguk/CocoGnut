@@ -93,7 +93,7 @@
 #define FilerAction_SendStartOperation    0x40F82
 
 #define VERSION      "2.0.0"
-#define VERSION_DATE "2.0.0 (24th December 2026)"
+#define VERSION_DATE "2.0.0 (27th December 2026)"
 #define VERSIONINT   122 // Of the Choices file, which 2.0.0 did not change
 
 #define FORCE_UPLOADCLEAR

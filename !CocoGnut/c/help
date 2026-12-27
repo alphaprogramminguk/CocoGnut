@@ -6,6 +6,7 @@
 #include "gnet_main.h"
 
 #include "gui_list.h"
+#include "layout.h"
 
 void helpReply(event_pollblock *request, const char *string, ...)
 {
@@ -106,6 +107,12 @@ void helpRequest(event_pollblock *event)
   if (pos->window == ref->win.main)
   {
     // Main pane window
+
+    if (layoutGrip(pos))
+    {
+      helpReply(event, "Drag to change the size of the window");
+      return;
+    }
 
     switch (pos->icon)
     {

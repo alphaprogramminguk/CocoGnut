@@ -792,20 +792,20 @@ void searchFilter(void)
 {
   if (filterWindow == -1)
   {
-    window_handle w = dialogCreate("Filter search results", 740, 364);
+    window_handle w = dialogCreate("Filter search results", 740, 388);
     if (w == -1 ||
         dialogIcon(w, 20, 16, 290, "Name contains", 0, DLG_LABEL) == -1 ||
         (nameField = dialogIcon(w, 312, 16, 408, edit.name, sizeof(edit.name), DLG_TEXT)) == -1 ||
-        dialogIcon(w, 20, 72, 290, "Type (extension)", 0, DLG_LABEL) == -1 ||
-        dialogIcon(w, 312, 72, 408, edit.extension, sizeof(edit.extension), DLG_TEXT) == -1 ||
-        dialogIcon(w, 20, 128, 290, "Min. size (bytes)", 0, DLG_LABEL) == -1 ||
-        dialogIcon(w, 312, 128, 408, lower, sizeof(lower), DLG_NUMBER) == -1 ||
-        dialogIcon(w, 20, 184, 290, "Max. size (bytes)", 0, DLG_LABEL) == -1 ||
-        dialogIcon(w, 312, 184, 408, upper, sizeof(upper), DLG_NUMBER) == -1 ||
-        (available = dialogIcon(w, 20, 240, 700, "Hide busy and push-only sources", 0, DLG_TICK)) == -1 ||
-        (clear = dialogIcon(w, 20, 300, 176, "Reset", 0, DLG_BUTTON)) == -1 ||
-        (cancel = dialogIcon(w, 352, 300, 176, "Cancel", 0, DLG_BUTTON)) == -1 ||
-        (apply = dialogIcon(w, 544, 300, 176, "Apply", 0, DLG_BUTTON)) == -1)
+        dialogIcon(w, 20, 76, 290, "Type (extension)", 0, DLG_LABEL) == -1 ||
+        dialogIcon(w, 312, 76, 408, edit.extension, sizeof(edit.extension), DLG_TEXT) == -1 ||
+        dialogIcon(w, 20, 136, 290, "Min. size (bytes)", 0, DLG_LABEL) == -1 ||
+        dialogIcon(w, 312, 136, 408, lower, sizeof(lower), DLG_NUMBER) == -1 ||
+        dialogIcon(w, 20, 196, 290, "Max. size (bytes)", 0, DLG_LABEL) == -1 ||
+        dialogIcon(w, 312, 196, 408, upper, sizeof(upper), DLG_NUMBER) == -1 ||
+        (available = dialogIcon(w, 20, 256, 700, "Hide busy and push-only sources", 0, DLG_TICK)) == -1 ||
+        (clear = dialogIcon(w, 20, 320, 176, "Reset", 0, DLG_BUTTON)) == -1 ||
+        (cancel = dialogIcon(w, 352, 320, 176, "Cancel", 0, DLG_BUTTON)) == -1 ||
+        (apply = dialogIcon(w, 544, 320, 168, "Apply", 0, DLG_DEFAULT)) == -1)
     {
       if (w != -1)
         Window_Delete(w);
@@ -825,7 +825,7 @@ int searchFilterClick(event_pollblock *event)
     return FALSE;
   if (event->data.mouse.button.data.menu)
     return TRUE;
-  if (icon == available)
+  if (icon == available || icon == available + 1)
     Icon_SetSelect(filterWindow, available, !Icon_GetSelect(filterWindow, available));
   else if (icon == cancel)
     Wimp_CloseWindow(filterWindow);

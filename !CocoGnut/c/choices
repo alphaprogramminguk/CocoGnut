@@ -62,25 +62,49 @@ icon_handle dialogIcon(window_handle w, int x, int top, int width,
   switch (kind)
   {
     case DLG_TICK:
+      // The Wimp fills in behind text that shares an icon with a sprite, so
+      // the label is separate.
+      i->workarearect.max.x = x + 44;
+      i->data.indirecttext.buffer = "";
+      i->data.indirecttext.bufflen = 1;
       i->flags.data.buttontype = iconbtype_CLICK;
       i->flags.data.sprite = 1;
       i->data.indirecttext.validstring = "Soptoff,opton";
       break;
+    case DLG_TICKLABEL:
+      i->flags.data.buttontype = iconbtype_CLICK;
+      break;
+    case DLG_DEFAULT:
     case DLG_BUTTON:
+      if (kind == DLG_DEFAULT) // Its border has an extra surround
+      {
+        i->workarearect.min.x -= 8;
+        i->workarearect.min.y -= 8;
+        i->workarearect.max.x += 8;
+        i->workarearect.max.y += 8;
+      }
       i->flags.data.buttontype = iconbtype_RELEASE;
       i->flags.value |= icon_BORDER | icon_FILLED | icon_HCENTRE;
       i->flags.data.background = colour_GREY1;
-      i->data.indirecttext.validstring = "R5,3";
+      i->data.indirecttext.validstring = kind == DLG_DEFAULT ? "R6,3" : "R5,3";
       break;
     case DLG_NUMBER:
     case DLG_TEXT:
+      i->workarearect.min.y -= 4;
+      i->workarearect.max.y += 4;
       i->flags.data.buttontype = iconbtype_WRITABLE;
       i->flags.value |= icon_BORDER | icon_FILLED;
-      i->data.indirecttext.validstring = kind == DLG_NUMBER ? "A0-9;R6,3" : "R6,3";
+      i->data.indirecttext.validstring = kind == DLG_NUMBER ? "A0-9;R2;Pptr_write" : "R2;Pptr_write";
       break;
   }
   if (Wimp_CreateIcon(&b, &handle))
     return -1;
+  if (kind == DLG_TICK)
+  {
+    icon_handle label = dialogIcon(w, x + 52, top, width - 52, text, 0, DLG_TICKLABEL);
+    if (label != handle + 1)
+      return -1;
+  }
   return handle;
 }
 
@@ -102,19 +126,19 @@ static void (*changed)(void);
 static int createChoices(void)
 {
   int i, y, ticks = 0, numbersUsed = 0;
-  window = dialogCreate("CocoGnut choices", 1064, 616);
+  window = dialogCreate("CocoGnut choices", 1064, 700);
   if (window == -1)
     return FALSE;
   for (i = 0; i < OPTION_COUNT; i++)
   {
     if (fields[i].max == 1)
     {
-      y = 16 + ticks++ * 52;
+      y = 16 + ticks++ * 60;
       controls[i] = dialogIcon(window, 550, y, 498, fields[i].label, 0, DLG_TICK);
     }
     else
     {
-      y = 16 + numbersUsed++ * 52;
+      y = 16 + numbersUsed++ * 60;
       if (dialogIcon(window, 16, y, 348, fields[i].label, 0, DLG_LABEL) == -1)
         return FALSE;
       controls[i] = dialogIcon(window, 368, y, 148, numbers[i], sizeof(numbers[i]), DLG_NUMBER);
@@ -122,11 +146,11 @@ static int createChoices(void)
     if (controls[i] == -1)
       return FALSE;
   }
-  if (dialogIcon(window, 16, 488, 1032, "TLS: 0 off, 1 prefer, 2 require. Speed: 0 unlimited.", 0, DLG_LABEL) == -1)
+  if (dialogIcon(window, 16, 562, 1032, "TLS: 0 off, 1 prefer, 2 require. Speed: 0 unlimited.", 0, DLG_LABEL) == -1)
     return FALSE;
-  advanced = dialogIcon(window, 16, 552, 320, "Advanced (text)...", 0, DLG_BUTTON);
-  cancel = dialogIcon(window, 700, 552, 160, "Cancel", 0, DLG_BUTTON);
-  save = dialogIcon(window, 888, 552, 160, "Save", 0, DLG_BUTTON);
+  advanced = dialogIcon(window, 16, 632, 320, "Advanced (text)...", 0, DLG_BUTTON);
+  cancel = dialogIcon(window, 680, 632, 160, "Cancel", 0, DLG_BUTTON);
+  save = dialogIcon(window, 880, 632, 160, "Save", 0, DLG_DEFAULT);
   return advanced != -1 && cancel != -1 && save != -1;
 }
 
@@ -229,8 +253,8 @@ BOOL choicesEvent(event_pollblock *event)
         showConfig();
       else
         for (i = 0; i < OPTION_COUNT; i++)
-          if (icon == controls[i] && fields[i].max == 1)
-            Icon_SetSelect(window, icon, !Icon_GetSelect(window, icon));
+          if (fields[i].max == 1 && (icon == controls[i] || icon == controls[i] + 1))
+            Icon_SetSelect(window, controls[i], !Icon_GetSelect(window, controls[i]));
       break;
     default:
       return FALSE;

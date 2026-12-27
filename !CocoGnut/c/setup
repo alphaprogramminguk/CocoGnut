@@ -263,7 +263,7 @@ void setupReadConfig(void)
       rewriteChoices = TRUE;
       errorReport(0, "Some settings have changed. Please check your " \
                   "Choices against the configuration section of the manual.");
-      E(OS_CLI("Filer_Run <CocoGnut$Help>"));
+      E(OS_CLI("Filer_Run <CocoGnut$Dir>.!Help"));
       break;
 
     case 120:

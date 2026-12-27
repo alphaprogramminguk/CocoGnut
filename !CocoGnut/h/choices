@@ -1,9 +1,10 @@
 #ifndef COCOGNUT_CHOICES_H
 #define COCOGNUT_CHOICES_H
 
-enum { DLG_LABEL, DLG_BUTTON, DLG_NUMBER, DLG_TEXT, DLG_TICK };
+enum { DLG_LABEL, DLG_BUTTON, DLG_DEFAULT, DLG_NUMBER, DLG_TEXT, DLG_TICK, DLG_TICKLABEL };
 
-// Offsets from top left, height 44. Keep title and text alive until deletion.
+// Offsets from top left, height 44 plus any border. A tick is two icons, box
+// then label. Keep title and text alive until deletion.
 extern window_handle dialogCreate(char *title, int width, int height);
 extern icon_handle dialogIcon(window_handle w, int x, int top, int width,
                               char *text, int size, int kind);

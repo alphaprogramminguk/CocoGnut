@@ -21,8 +21,8 @@ RMEnsure MimeMap	0.10 Error Sorry, you need MimeMap 0.10 or above
 
 | Advanced options: Don't alter these unless asked
 
-Set CocoGnut$DebugLevel 170
-|Set CocoGnut$DebugLevel 0
+| 50 logs errors only. 170 logs activity too, and adds a Debug menu.
+Set CocoGnut$DebugLevel 50
 Set CocoGnut$DebugFlags 65535
 Set CocoGnut$DebugReport 50
 

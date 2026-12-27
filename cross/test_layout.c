@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,7 +30,16 @@ typedef struct {
 } mouse_block;
 typedef struct { union { mouse_block mouse; wimp_rect screenrect; } data; } event_pollblock;
 typedef struct { window_handle window; int type; wimp_rect screenrect, parent; } drag_block;
-enum { drag_FIXEDBOX, pane2_FIXED = 1, pane2_MAINTOP = 2, pane2_PANETOP = 4,
+typedef struct {
+  int window;
+  struct {
+    union { unsigned value; struct { unsigned buttontype; } data; } flags;
+    union { struct { const char *name; unsigned int *spritearea; int nameisname; } indirectsprite; } data;
+  } icondata;
+} icon_createblock;
+enum { icon_SPRITE = 2, icon_INDIRECTED = 256, iconbtype_CLICK = 3 };
+enum { GRIP = 48 };
+enum { drag_RESIZEWINDOW = 2, drag_FIXEDBOX, pane2_FIXED = 1, pane2_MAINTOP = 2, pane2_PANETOP = 4,
        LEGACY = 0, SWI_Wimp_ResizeIcon };
 enum { ICON_GNUTELLANET = 1, ICON_UPLOADS, ICON_DOWNLOADS, ICON_SEARCH, ICON_MONITOR,
        ICON_STATISTICS, ICON_STATUS, ICON_GNET_MAX_WRITE, ICON_GNET_ULTRA_WRITE = 11,
@@ -44,6 +54,7 @@ static struct reference {
     int main, viewing, gnet, gnet_title, search, search_title, smon, stats, upload,
         upload_title, upqueue, upqueue_title, download, download_title, downqueue,
         downqueue_title;
+    unsigned int *templateSprites;
   } win;
   struct {
     int current, searchicons;
@@ -54,13 +65,22 @@ static struct reference {
 } state, *ref = &state;
 static struct { int x, y; } screen_size = {1920, 1280};
 static window_state wimp;
-static int opens, extents, resizes, redraws[WINDOWS], deepest, scrolls, searchRows;
+static int gripBox[4], opens, extents, resizes, redraws[WINDOWS], deepest, scrolls, searchRows;
 static char headings[WINDOWS][32];
 #define E(x) (void)(x)
 
 static int SWI(int in, int out, int swi, ...)
 {
+  va_list args;
+  int win, icon, i;
   (void)in; (void)out; (void)swi;
+  va_start(args, swi);
+  win = va_arg(args, int);
+  icon = va_arg(args, int);
+  if (win == MAIN && icon == GRIP)
+    for (i = 0; i < 4; i++)
+      gripBox[i] = va_arg(args, int);
+  va_end(args);
   resizes++;
   return 0;
 }
@@ -83,7 +103,14 @@ static os_error *Wimp_OpenWindow(window_openblock *open)
   wimp.flags.data.open = 1;
   return NULL;
 }
-static os_error *Wimp_DragBox(drag_block *drag) { (void)drag; return NULL; }
+static drag_block dragged;
+static os_error *Wimp_DragBox(drag_block *drag) { dragged = *drag; return NULL; }
+static os_error *Wimp_CreateIcon(icon_createblock *create, int *icon)
+{
+  assert(create->window == MAIN && !strcmp(create->icondata.data.indirectsprite.name, "resize"));
+  *icon = GRIP;
+  return NULL;
+}
 static int Pane2_AddPane(int win, int pane, wimp_point *offset, wimp_point *size, int flags)
 {
   (void)win; (void)pane; (void)offset; (void)size; (void)flags;
@@ -186,6 +213,19 @@ static void checkOpen(void)
   ref->win.viewing = ICON_SEARCH;
   ref->gnet.searchicons = 20;
   layoutOpen(NULL);
+
+  /* The corner grip starts the Wimp's own resize drag, and only the grip. */
+  {
+    event_pollblock click;
+    memset(&click, 0, sizeof click);
+    click.data.mouse.window = MAIN;
+    click.data.mouse.icon = GRIP;
+    click.data.mouse.button.data.select = 1;
+    assert(layoutClick(&click) && dragged.window == MAIN && dragged.type == drag_RESIZEWINDOW);
+    dragged.type = 0;
+    click.data.mouse.icon = ICON_STATUS;
+    assert(!layoutClick(&click) && !dragged.type);
+  }
   searchRows = 5000;
   layoutExtent(SEARCHPANE, searchRows * 40);
 
@@ -203,6 +243,10 @@ static void checkOpen(void)
   request(100, 1200, 1200, box.height, -1);
   assert(redraws[SEARCHPANE] == 1 && redraws[SEARCHTITLE] == 1 && scrolls == 1);
   assert(deepest == -searchRows * 40);
+
+  /* The grip follows the corner, clear of the status strip. */
+  assert(gripBox[0] == 1200-44 && gripBox[2] == 1200);
+  assert(gripBox[1] == -box.height && gripBox[3] == 44-box.height);
 
   /* Clearing the list redraws it all before the extent shrinks. */
   deepest = 0;

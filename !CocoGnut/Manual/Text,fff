@@ -1,0 +1,324 @@
+CocoGnut 2.0.0 manual
+=====================
+
+CocoGnut lets you search for files and share your own on the Gnutella
+network.
+
+Quick start
+-----------
+
+1. You need RISC OS 3.50 or later and an internet connection. CocoGnut
+   starts with a 6MB task slot. Leave extra memory free for searches and
+   transfers. The slot can grow as you work and stay larger until you quit.
+   Check that !System has SharedUnixLibrary 1.07, CryptRandom 0.12 and
+   MimeMap 0.10 or later. Before RISC OS 3.70 you also need CallASWI 0.02.
+
+2. Double-click on !CocoGnut. The first time, it opens its configuration as
+   a text file. The defaults suit most people, so just save it.
+
+3. Double-click on !CocoGnut again. Its icon appears on the icon bar.
+
+4. Click on the icon to open the main window. CocoGnut looks for other
+   computers and connects to them, which can take a few minutes. The leaf at
+   the bottom left stops flashing once there are enough connections.
+
+5. Click on Search, type a few words next to New search and press Return.
+
+6. Press Menu over a result you want, go to the Result submenu and choose
+   Download.
+
+By default CocoGnut creates two directories next to !CocoGnut. Files start
+in Downloading and move to Complete when finished. If you choose other
+directories, create them first.
+
+Searching
+---------
+
+Results usually start to arrive within a few seconds, but rarer files take
+longer. CocoGnut sends your search to each new connection it makes, so it
+can be worth leaving it running. You can select several results with Select
+and Adjust, as in a Filer window.
+
+Click a column heading to sort the results. Click again to reverse the
+order. Choose Filter from the Search menu to narrow the list by name,
+extension, size in bytes or availability. Clear the filter to see all the
+results again.
+
+Files with the same SHA-1 checksum and size normally appear together. Use
+Result, Show/hide sources to see the individual copies. Choose File info for
+the full name, size, checksums and hosts. The list marks files you share and
+those still in the download list, including completed downloads.
+
+The Info column tells you about the computer that has the file.
+
+P
+  It is behind a firewall. CocoGnut has to ask it to connect to you, which
+  only works if other computers can reach yours.
+
+B
+  It is busy with other people's downloads, so you may have to wait.
+
+Files shown in grey are too large for RISC OS and cannot be downloaded. An
+underscore in a name stands for a character that your fonts do not have.
+
+Magnet links
+------------
+
+Paste a magnet:? link into the search box and press Return. CocoGnut
+searches for the file by checksum, even if people have given it different
+names. Choose a result and download it in the usual way. Opening a link
+doesn't start a download.
+
+The search box takes links up to 2,048 characters long. You can also drag a
+text or URI file containing a link to the main window. If CocoGnut is
+already running, it can accept short links sent directly by other
+applications using OpenURL.
+
+On systems with AcornURI, finish the first-time setup and open the directory
+containing !CocoGnut in the Filer. If no other application handles magnet
+links, AcornURI can then start CocoGnut for you.
+
+To start CocoGnut from a script, run <CocoGnut$Dir>.!RunImage with one
+quoted magnet link after setting up the modules and Wimp slot as in !Run.
+Only put trusted text on a command line. If CocoGnut is already running or
+the link came from a website, paste it into Search instead.
+
+Use Result, Copy magnet to put a link on the clipboard. To copy a link for a
+file you're sharing, drag the file from the Filer to the CocoGnut icon on
+the icon bar. The file must already have a checksum.
+
+The link needs a Gnutella SHA-1 checksum (urn:sha1:) or a bitprint
+(urn:bitprint:). A BitTorrent link with only a torrent hash won't work. Some
+parts of the Gnutella network don't pass on checksum searches, so you may
+find fewer results than when searching by name.
+
+Downloads
+---------
+
+The top half of the Downloads window lists files that are being downloaded
+or have finished. The bottom half is the queue. Files are usually queued
+because the other computer was busy or could not be reached, and CocoGnut
+tries them again later. Press Menu over a download to start it at once,
+cancel it or restart it.
+
+Pause keeps the part already on disc and puts the download in the queue. It
+stays paused even if you quit and start CocoGnut again. Choose Resume in the
+queue to carry on.
+
+During a transfer, 2/3 means two sources are active out of three known. The
+time left is an estimate in minutes and seconds. Choose Properties to see
+what each computer is sending and how far the checks have got. Open folder
+shows the directory in the Filer. Clear Completed removes entries from the
+list, not files from disc.
+
+Downloading from several people at once
+---------------------------------------
+
+Choose one result as usual. If several people have the same file, CocoGnut
+can ask each of them for a different part. You see one download, and
+cancelling it stops all the parts.
+
+CocoGnut looks for results with the same size and SHA-1 checksum, even if
+the names differ. A matching name alone isn't enough. It can only fetch
+parts from computers it can reach directly. If there's only one suitable
+source, or there's 64KB or less left to fetch, the download works as before.
+
+You don't have to wait for all the results before choosing Download.
+CocoGnut can put new sources to work as they turn up. It measures how fast
+each computer sends useful data and can replace a slow or unreliable one.
+When you quit, it saves up to 16 addresses for each unfinished download.
+
+To look for extra copies in the background, tick Find more sources by hash
+in Choices. CocoGnut searches for the checksum rather than the filename.
+Anyone who knows the checksum can tell which file you're after. Pausing
+stops new searches for that file, but a request already queued for
+transmission can still go out.
+
+By default CocoGnut uses up to three sources per file. To use just one,
+choose Configure from the icon bar menu, set the number of sources per file
+to 1 and click Save.
+
+Resuming and checking files
+---------------------------
+
+A bitprint includes a second checksum called a Tiger Tree Hash. If a source
+supplies the matching tree, CocoGnut can check individual pieces as they
+arrive instead of waiting until the end to spot damage. If it can't get the
+tree, it can still check the finished file against the bitprint.
+
+CocoGnut asks for the tree when it knows the Tiger checksum before
+connecting directly to a source. If it first learns about the tree in the
+reply to a file request, it can use it on a later attempt. It doesn't
+interrupt a transfer just to fetch the tree.
+
+CocoGnut writes the parts to disc in order. If you quit, any parts still
+waiting in memory will need downloading again. The next attempt starts at
+the end of the file on disc.
+
+By default, if a sender takes more than a minute to send 4KB, CocoGnut
+breaks that connection and keeps the partial file. If the network gave a
+SHA-1 checksum for the file, CocoGnut checks the finished download against
+it. A file that fails either checksum stays in Downloading. For a SHA-1
+failure, CocoGnut adds -bad to the name if it can do so without replacing
+another file.
+
+If Complete already has a file of the same name, the new one gets a number,
+such as Song-2/mp3.
+
+The checksum shows that you got the file that was offered. It does not show
+that the file is safe, so be careful with programs from people you don't
+know.
+
+Sharing
+-------
+
+CocoGnut shares nothing until you tell it to. Add a DirUpload line to the
+configuration for each directory you want to share, up to 32 of them.
+Everything inside is shared, including any directories, so choose carefully.
+
+Only share files that you have the right to pass on. Other people on the
+network can see your IP address.
+
+The main window
+---------------
+
+Drag the bottom right corner to resize the window or use the toggle size
+icon to fill the screen. A wider window gives more room to filenames. To
+change a column's width, drag the line between two headings. The title shows
+the combined download and upload speeds.
+
+Gnutellanet
+  The computers you are connected to. CocoGnut connects to a few
+  well-connected ones, known as ultrapeers, and they pass your searches on.
+  The default is three and the most it will use is four. CocoGnut looks for
+  ultrapeers on different networks, so it may take a while to fill the list.
+
+Uploads and Downloads
+  Files on their way out and in.
+
+Search and Monitor
+  Your searches, and those other people are making. Some of the latter may
+  be offensive. You can turn the monitor off in its window.
+
+Statistics
+  Counts of the different types of network message sent and received.
+
+Checking your connection
+------------------------
+
+Choose Diagnostics from the GnutellaNet menu to check which ultrapeers are
+connected, how CocoGnut is finding hosts and why a connection closed. If
+incoming TCP is unknown, CocoGnut hasn't seen enough evidence to tell
+whether other people can connect to you.
+
+TLS means the connection is encrypted. Plain means it isn't. TLS stops
+someone listening in from reading the traffic on that connection, but it
+doesn't prove who is at the other end or hide your IP address. An encrypted
+connection to an ultrapeer doesn't mean the file transfer is encrypted too.
+Open Properties on the download and look for active TLS beside each source.
+
+The icons at the bottom left show, in order, the state of your connections,
+whether a firewall is blocking connections to you, whether your shared files
+are ready, and the numbers of downloads and uploads.
+
+Configuration
+-------------
+
+Choose Configure from the icon bar menu. Click Save to apply your changes.
+Speed limits take effect straight away. Restart CocoGnut to change the TLS
+setting.
+
+Choose Advanced (text) to edit the Choices file directly, for example to
+change directories or add shares. Save the file and restart CocoGnut after
+editing it by hand. Each line is an option, an equals sign and a value. For
+switches, 1 means on and 0 means off.
+
+Port: The TCP port that others connect to, normally 6346. Forward it on your
+router if you can.
+
+AllowIncoming: Set to 0 to refuse all incoming connections.
+
+GnetUltrapeers: How many ultrapeers to connect to, up to 4.
+
+DirectoryDownloading: Where unfinished downloads are kept.
+
+DirectoryComplete: Where finished downloads go.
+
+MaxSourcesPerDownload: How many computers to use for one file, from 1 to 8.
+The default is 3.
+
+FindMoreSources: Search by checksum for more sources. On for new
+installations, off if your existing Choices file doesn't mention it.
+CocoGnut waits at least 15 minutes before asking again about the same file.
+
+PeerTLS: 0 switches encryption off. 1 (the default) prefers encrypted
+connections but allows ordinary ones. 2 requires TLS for all TCP connections
+to other Gnutella users. This can leave you with fewer sources or no
+connections. It doesn't encrypt UDP or web cache requests.
+
+MaxDownloadSpeed, MaxUploadSpeed: Separate limits for all incoming and
+outgoing file data, in KiB per second. Both default to 0 (unlimited). These
+limits don't include network messages, headers or Tiger trees.
+
+DownloadTimeout: Seconds to allow for 4KB of progress, from 5 to 3600.
+Normally 60.
+
+UseTigerTrees: Normally on. Turn off to skip fetching trees for individual
+pieces. This doesn't turn off final checksum checks.
+
+AutoClearCompleted: Remove finished downloads from the list after the move
+to the completed folder succeeds. Normally off. If a move fails, move the
+file yourself before clearing its entry, quitting CocoGnut or starting
+another download with the same name.
+
+GroupResults: Show matching copies together. Normally on.
+
+HideUnavailable: Hide busy hosts and those needing a push connection.
+Normally off.
+
+RememberSearches: Reopen searches on startup. Switch off to forget searches
+when you quit.
+
+RememberWindowPosition: Keep the main window's position, size and column
+widths between sessions. Normally on.
+
+ShowFiletypeSprites, ShowProgressBars: Show filetype icons in search results
+and progress bars in Downloads. Both are normally on.
+
+MaxDownloads: The total number of download connections, normally 32. A file
+using three sources takes three places. The maximum is 64.
+
+MaxSingleHost: How many download connections to allow to the same IP address
+across all files. The default is 1.
+
+MaxUploads: The most uploads to allow at once.
+
+MaxUploadsSingleHost: How many uploads one IP address can use at once. The
+default is two of the three slots. If you allow more than one upload,
+CocoGnut always leaves at least one slot for a different address.
+
+DirUpload: A directory to share. Use one line for each.
+
+Leave Version alone.
+
+Thanks
+------
+
+These people helped with the original CocoGnut.
+
+Gnutella documentation and support came from Clip2, the GCC developers, T.
+Klingberg, Raphael Manfredi, Peter Naulls, Philippe Verdy and Vinnie at Free
+Peers.
+
+Dick Alstein, Simon P Bullen, Michael Curtis, Martin Ebourne, Justin
+Fletcher, Paul Johnson, Theo Markettos, David Pilling, Spriteman, Dominic
+Symes, David Watson and Chris Williams wrote programs used in its
+development, or sent reports.
+
+Robin Holmes, Angelo Sotira, Clayton Rollins, Mike Amling, Stefaan Claes and
+Stefan Bellon helped with testing and much else.
+
+CocoGnut is by Marc Warne of Alpha Programming. See Licences for the MIT
+licence and the terms for the libraries, including DeskLib.
+
+CocoGnut website: https://alpha-programming.co.uk/software/cocognut/

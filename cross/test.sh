@@ -21,6 +21,7 @@ ln -s "$here/EasyNet/EasyNet.h" "$work/EasyNet:EasyNet.h"
 (cd "$work" && gcc -O2 -w -DHAVE_UNISTD_H -c "$zlib"/*.c)
 flags=(-std=gnu89 -g -O1 -funsigned-char -Wall -Wextra -Wno-comment
        "-fsanitize=address,undefined" -fno-sanitize-recover=all)
+python3 "$here/manual-text.py" "$app/Manual/index.html,faf" | cmp - "$app/Manual/Text,fff"
 gcc "${flags[@]}" -I"$work" "$here/test_tth.c" "$work/tth.c" -o "$work/test_tth"
 "$work/test_tth"
 gcc "${flags[@]}" -I"$work" "$here/test_thex.c" "$work"/{thex,tth}.c -o "$work/test_thex"

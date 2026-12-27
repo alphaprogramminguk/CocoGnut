@@ -56,13 +56,13 @@ void setupMenus(icon_handle baricon)
     // Create GnutellaNet menu
     strcpy(menu, "Connection,Diagnostics...");
 
-    if (debugGetStatus() != 0)
+    if (debugGetStatus() > DEBUG_ERROR)
       strcat(menu, "|Debug");
 
     ref->menu.gnet = Menu_New("GnutellaNet", menu);
     Menu_AddSubMenu(ref->menu.gnet, 0, ref->menu.gnetsub);
 
-    if (debugGetStatus() != 0)
+    if (debugGetStatus() > DEBUG_ERROR)
       Menu_AddSubMenu(ref->menu.gnet, 2, ref->menu.debug);
 
     // Create Searches menu
