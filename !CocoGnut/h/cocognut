@@ -441,8 +441,6 @@ struct windows
     window_handle downqueue_title;
     window_handle upload;
     window_handle upload_title;
-    window_handle upqueue;
-    window_handle upqueue_title;
     window_handle splash;
     dialog2_block *info;
     sprite_area   templateSprites;

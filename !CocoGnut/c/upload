@@ -13,6 +13,7 @@
 #include "timeout.h"
 #include "database.h"
 #include "filestore.h"
+#include "stats.h"
 
 int activeUploads(void)
 {
@@ -412,7 +413,10 @@ void uploadCloseConnection(int num, char reason[])
     timeoutReset(ICON_UPLOADS, num);
   #else
     if (strcmp(reason, "Completed") == 0)
+    {
       upload->status = STATUS_COMPLETED;
+      statsFinished(UPLOADS);
+    }
     else
       upload->status = STATUS_STOPPED;
   #endif

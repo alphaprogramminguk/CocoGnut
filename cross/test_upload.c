@@ -37,6 +37,7 @@ static unsigned int Time_Monotonic(void) { return now; }
 #define debugRaw(...) ((void)0)
 #define transferProgress(...) ((void)0)
 #define updateStatusIcons(...) ((void)0)
+#define statsFinished(type) ((void)0)
 #define setTransferStatusText(n, text, type) assert(*(text))
 #define processHeader(...) abort()
 #define errorReport(...) abort()

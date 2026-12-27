@@ -15,6 +15,7 @@ extern struct result *searchSelected(void);
 extern void searchSort(int column);
 extern void searchToggle(void);
 extern void searchFilter(void);
+extern const char *searchFilterHelp(mouse_block *mouse);
 extern int searchFilterClick(event_pollblock *event);
 extern void searchRefresh(void);
 extern void searchStatusChanged(void);

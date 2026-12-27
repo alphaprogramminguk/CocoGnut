@@ -10,6 +10,8 @@ extern int layoutHeight(void);
 extern int layoutSearchRows(int scroll, int rows, int *first, int *count);
 extern int layoutEdge(int type, int index);
 extern int layoutColumn(event_pollblock *event);
+extern BOOL layoutTitle(mouse_block *mouse);
+extern BOOL layoutScroll(int code);
 extern BOOL layoutGrip(mouse_block *mouse);
 extern BOOL layoutClick(event_pollblock *event);
 extern BOOL layoutDrag(event_pollblock *event);

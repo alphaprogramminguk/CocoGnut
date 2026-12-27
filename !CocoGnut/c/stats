@@ -1,6 +1,42 @@
 #include "cocognut.h"
 #include "stats.h"
 #include "connection_lib.h"
+#include "bandwidth.h"
+
+// The first TEMPLATE icons come from the template, laid out BASE wide. The rest
+// are created here. Everything is stretched to fit the window.
+#define BASE 972
+#define GAP 16
+#define TEMPLATE 53
+#define VALUES 16
+#define VALUE_ICON(n) (TEMPLATE + 2 + 2 * (n) + 1)
+#define ICONS (TEMPLATE + 2 + 2 * VALUES)
+enum { SESSION, SHARING, MESSAGES, TRACKING, HIDDEN };
+
+static const struct { char *label, *help; } rows[VALUES] = {
+  {"Running for:", "How long CocoGnut has been running"},
+  {"Ultrapeers:", "Ultrapeers connected now, and how many you have asked for"},
+  {"Downloaded:", "File data received since CocoGnut started"},
+  {"Uploaded:", "File data sent since CocoGnut started"},
+  {"Download speed:", "Speed of all your downloads together"},
+  {"Upload speed:", "Speed of all your uploads together"},
+  {"Best download:", "The fastest that your downloads have gone since CocoGnut started"},
+  {"Best upload:", "The fastest that your uploads have gone since CocoGnut started"},
+  {"Files completed:", "Files downloaded and checked since CocoGnut started"},
+  {"Uploads finished:", "Uploads finished since CocoGnut started. Someone fetching a file "
+                        "in pieces counts once for each piece"},
+  {"Files shared:", "Files that other people can find and download from you"},
+  {"Size shared:", "Total size of the files you are sharing"},
+  {"Searches open:", "Searches in the search menu"},
+  {"Search results:", "Results held for all of your open searches"},
+  {"Hosts known:", "Ultrapeers that CocoGnut remembers and can try to connect to"},
+  {"Transfers now:", "Downloads and uploads in progress"}
+};
+static char values[VALUES][32];
+static struct { short panel, x0, y0, x1, y1; } geometry[ICONS];
+static int laidOut, finished[2];
+static unsigned int started, best[2];
+static void sessionTick(int show);
 
 // Count every packet, but format each affected column only once per tick.
 static int incomingChanged, outgoingChanged, entriesChanged;
@@ -87,6 +123,7 @@ void statsCoreRedisplay(void)
 
 void statsTick(void)
 {
+  sessionTick(ref->win.viewing == ICON_STATISTICS);
   if (ref->win.viewing != ICON_STATISTICS)
     return;
   if (incomingChanged)
@@ -110,4 +147,185 @@ void redisplayStats(void)
   incomingChanged = outgoingChanged = TRUE;
   statsCoreRedisplay();
   statsTick();
+}
+
+void statsFinished(int type)
+{
+  finished[type == UPLOADS]++;
+}
+
+static void setPlace(int icon, int panel, int x0, int y0, int x1, int y1)
+{
+  geometry[icon].panel = panel;
+  geometry[icon].x0 = x0;
+  geometry[icon].y0 = y0;
+  geometry[icon].x1 = x1;
+  geometry[icon].y1 = y1;
+}
+
+static void addIcon(int panel, int x0, int top, int x1, char *text, int size,
+                    unsigned int flags)
+{
+  icon_createblock b;
+  icon_handle handle;
+  b.window = ref->win.stats;
+  b.icondata.workarearect.min.x = x0;
+  b.icondata.workarearect.max.x = x1;
+  b.icondata.workarearect.min.y = -top - 44;
+  b.icondata.workarearect.max.y = -top;
+  b.icondata.flags.value = flags;
+  b.icondata.data.indirecttext.buffer = text;
+  b.icondata.data.indirecttext.validstring = (char *)-1;
+  b.icondata.data.indirecttext.bufflen = size;
+  if (!Wimp_CreateIcon(&b, &handle) && handle < ICONS)
+    setPlace(handle, panel, x0, -top - 44, x1, -top);
+}
+
+// Call once for each newly created window, before statsLayout.
+void statsCreate(void)
+{
+  static const char headings[] = {9, 27, 29, 38, 40};
+  static const short left[] = {212, 484, 756, 220, 708};
+  int i, side, top;
+  icon_block icon;
+  laidOut = 0;
+  for (i = 0; i < ICONS; i++)
+    geometry[i].panel = HIDDEN;
+  for (i = 8; i < TEMPLATE; i++)
+  {
+    Wimp_GetIconState(ref->win.stats, i, &icon);
+    top = i < 36 ? 0 : 444;
+    setPlace(i, i == 8 || i == 37 || i == 39 ? HIDDEN : i < 36 ? MESSAGES : TRACKING,
+             icon.workarearect.min.x, icon.workarearect.min.y + top,
+             icon.workarearect.max.x, icon.workarearect.max.y + top);
+  }
+  // Headings start where their columns do, instead of sitting on a border.
+  for (i = 0; i < 5; i++)
+  {
+    Wimp_SetIconState(ref->win.stats, headings[i], 0, icon_HCENTRE);
+    geometry[(int)headings[i]].x1 = left[i] + 160;
+    geometry[(int)headings[i]].x0 = left[i];
+  }
+  addIcon(SESSION, 0, 0, BASE, "This Session", 13, 0x40000131);
+  addIcon(SHARING, 0, 0, BASE, "Sharing and Searching", 22, 0x40000131);
+  for (i = 0; i < VALUES; i++)
+  {
+    side = i % 2 * 480;
+    top = 52 + (i < 10 ? i : i - 10) / 2 * 44;
+    addIcon(i < 10 ? SESSION : SHARING, side + 4, top, side + 240,
+            rows[i].label, strlen(rows[i].label) + 1, 0x17000311);
+    addIcon(i < 10 ? SESSION : SHARING, side + 248, top, side + 480,
+            values[i], sizeof(values[i]), 0x17000111);
+  }
+}
+
+// Returns the height used. Two columns when both fit, otherwise one.
+int statsLayout(int width)
+{
+  int i, wide, column, left, right = 0, top[HIDDEN];
+  if (width < BASE)
+    width = BASE;
+  wide = width >= 2 * BASE + GAP;
+  column = wide ? (width - GAP) / 2 : width;
+  if (wide)
+    right = column + GAP;
+  top[SESSION] = 0;
+  top[SHARING] = 280;
+  top[MESSAGES] = wide ? 0 : 472;
+  top[TRACKING] = top[MESSAGES] + 444;
+  if (width != laidOut)
+  {
+    laidOut = width;
+    for (i = 0; i < ICONS; i++)
+    {
+      int panel = geometry[i].panel;
+      if (panel == HIDDEN)
+      {
+        E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.stats, i,
+              -0xFFFF, 0xFFFF, -0xFFFF, 0xFFFF));
+        continue;
+      }
+      left = panel >= MESSAGES ? right : 0;
+      E(SWI(6, 0, SWI_Wimp_ResizeIcon, ref->win.stats, i,
+            left + geometry[i].x0 * column / BASE, geometry[i].y0 - top[panel],
+            left + geometry[i].x1 * column / BASE, geometry[i].y1 - top[panel]));
+    }
+  }
+  return top[TRACKING] + 256;
+}
+
+const char *statsHelp(int icon)
+{
+  if (icon >= TEMPLATE + 2 && icon < ICONS)
+    return rows[(icon - TEMPLATE - 2) / 2].help;
+  if (icon >= 36 && icon < TEMPLATE)
+    return "CocoGnut remembers recent network messages so that it can ignore "
+           "repeats and send replies back the right way";
+  if (icon < 9 || icon > 35)
+    return NULL;
+  if (icon == 12 || icon == 13 || icon == 24 || icon == 30)
+    return "Pongs answer pings, and tell others about hosts to connect to";
+  if (icon == 10 || icon == 11 || icon == 25)
+    return "Pings ask who else is on the network";
+  if (icon == 14 || icon == 15 || icon == 22)
+    return "Queries are searches";
+  if (icon == 16 || icon == 17 || icon == 28 || icon == 31)
+    return "Query hits are replies to searches";
+  if (icon == 18 || icon == 19 || icon == 23 || icon == 32)
+    return "Pushes ask someone behind a firewall to connect out and send a file";
+  if (icon == 29 || icon == 33 || icon == 35)
+    return "Replies that could not be passed on because the way back has gone. "
+           "This is normal";
+  return "Network messages received and sent since CocoGnut started";
+}
+
+static void bytes(char *text, double number, char *unit)
+{
+  char size[16];
+  shortenedStringFromInt(number, size, TRUE);
+  sprintf(text, "%s%s", size, unit);
+}
+
+static void sessionTick(int show)
+{
+  char text[VALUES][32];
+  unsigned int now = Time_Monotonic(), seconds, rate[2];
+  int i, results = 0;
+  if (!started)
+    started = now;
+  for (i = 0; i < 2; i++)
+  {
+    rate[i] = bandwidthRate(bandwidthTotal(i ? BW_UP : BW_DOWN));
+    if (rate[i] > best[i])
+      best[i] = rate[i];
+  }
+  if (!show)
+    return;
+  seconds = (now - started) / 100;
+  if (seconds < 86400)
+    sprintf(text[0], "%u:%02u:%02u", seconds / 3600, seconds / 60 % 60, seconds % 60);
+  else
+    sprintf(text[0], "%ud %u:%02u", seconds / 86400, seconds / 3600 % 24, seconds / 60 % 60);
+  sprintf(text[1], "%d of %d", ref->gnet.connected, ref->gnet.settings.ultrapeers_aim);
+  for (i = 0; i < 2; i++)
+  {
+    bytes(text[2 + i], bandwidthTotal(i ? BW_UP : BW_DOWN)->bytes, "B");
+    bytes(text[4 + i], rate[i], "B/s");
+    bytes(text[6 + i], best[i], "B/s");
+    sprintf(text[8 + i], "%d", finished[i]);
+  }
+  for (i = 0; i < ref->gnet.searches; i++)
+    results += ref->gnet.search[i].results;
+  sprintf(text[10], "%d", ref->gnet.filestore.entries);
+  bytes(text[11], ref->gnet.filestore.shared_kbytes * 1024.0, "B");
+  sprintf(text[12], "%d", ref->gnet.searches);
+  sprintf(text[13], "%d", results);
+  sprintf(text[14], "%d", ref->gnet.utries);
+  sprintf(text[15], "%d down, %d up", ref->gnet.downloads, ref->gnet.uploads);
+  for (i = 0; i < VALUES; i++)
+    if (strcmp(text[i], values[i]))
+    {
+      strcpy(values[i], text[i]);
+      Wimp_SetIconState(ref->win.stats, VALUE_ICON(i), 0, 0);
+    }
 }

@@ -16,6 +16,7 @@ struct optionField
 {
   char *name, *label;
   int *value, initial, min, max;
+  char *help;
 };
 
 #define OPTION_COUNT 18

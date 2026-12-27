@@ -3,3 +3,7 @@ extern void statsIncrement(int type, int descriptor);
 extern void statsCoreIncrement(void);
 extern void statsCoreRedisplay(void);
 extern void redisplayStats(void);
+extern void statsCreate(void);
+extern int  statsLayout(int width);
+extern void statsFinished(int type);
+extern const char *statsHelp(int icon);

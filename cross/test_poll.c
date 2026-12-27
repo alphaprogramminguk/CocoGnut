@@ -146,6 +146,7 @@ static unsigned int verified;
 #define MAX_FILESIZE 0xfffffffeu
 #define activeDownloads() 0
 #define discoveryForget(num) ((void)(num))
+#define statsFinished(type) ((void)0)
 #define downloadOffer(result) (abort(), -1)
 #define charsetToLocal(name,lost) (*(lost) = 0, strdup(name))
 #define nameForFont(name) NULL

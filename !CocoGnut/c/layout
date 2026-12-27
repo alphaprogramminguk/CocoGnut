@@ -9,25 +9,31 @@
 #include "gui_main.h"
 #include "search.h"
 #include "gnet_main.h"
+#include "stats.h"
+#include "DeskLib:KeyCodes.h"
 #endif
 
 #define LEFT 248
 #define MARGIN (LEFT + 48)
 #define LIMIT 16384
+#define NARROWEST (MARGIN + 972) /* Fits the Statistics page */
 #define OVERSCAN 4 /* Spare search rows each side, so small scrolls reuse icons */
 #define LAYOUT_FILE "<Choices$Write>.CocoGnut.Window"
 
-/* The first column takes the spare width. Keep preferences separate from
+/* The spare width goes to the filename or, for connections, the vendor.
+   right[] holds the other three columns in order, with a host's width in the
+   slot that its vendor leaves (see held). Keep preferences separate from
    the temporary widths used on a smaller screen. */
 static struct geometry {
   int version, x, top, width, height;
   int right[3][3];
-} box = {1, 32, LIMIT, 1664, 1040,
-         {{96, 300, 324}, {120, 250, 210}, {120, 250, 300}}};
+} box = {2, 32, LIMIT, 1664, 1040,
+         {{96, 260, 324}, {120, 250, 210}, {120, 250, 300}}};
 /* Enough for a useful name, "1023.9K" and most IP addresses, and no more than
    the narrowest window has room for. */
 static const int minimum[3][4] = {{176, 80, 120, 120}, {240, 112, 180, 120},
                                   {220, 112, 140, 150}};
+static const int spare[3] = {2, 0, 0};
 static int edges[3][5];
 
 static int clamp(int n, int low, int high)
@@ -35,27 +41,36 @@ static int clamp(int n, int low, int high)
   return n < low ? low : n > high ? high : n;
 }
 
+/* The column whose width is in right[group][slot]. */
+static int held(int group, int slot)
+{
+  return slot + 1 == spare[group] ? 0 : slot + 1;
+}
+
 static void restore(FILE *file)
 {
   struct geometry saved;
   int i, j;
-  if (fread(&saved, sizeof saved, 1, file) != 1 || saved.version != 1)
+  if (fread(&saved, sizeof saved, 1, file) != 1 || (saved.version != 1 && saved.version != 2))
     return;
+  if (saved.version == 1) /* This slot was the vendor, not the host */
+    saved.right[0][1] = box.right[0][1];
+  saved.version = 2;
   for (i = 0; i < 3; i++)
     for (j = 0; j < 3; j++)
     {
       if (saved.right[i][j] < 0 || saved.right[i][j] > LIMIT)
         return;
-      saved.right[i][j] = clamp(saved.right[i][j], minimum[i][j+1], LIMIT);
+      saved.right[i][j] = clamp(saved.right[i][j], minimum[i][held(i, j)], LIMIT);
     }
   box = saved;
 }
 
 static void fit(int screenWidth, int screenHeight)
 {
-  int w = clamp(screenWidth - 8, 960, LIMIT);
+  int w = clamp(screenWidth - 8, NARROWEST, LIMIT);
   int h = clamp(screenHeight - 48, 448, LIMIT);
-  box.width = clamp(box.width, 960, w);
+  box.width = clamp(box.width, NARROWEST, w);
   box.height = clamp(box.height, 448, h);
   box.x = clamp(box.x, 4, 4 + w - box.width);
   box.top = clamp(box.top, box.height, h);
@@ -63,24 +78,29 @@ static void fit(int screenWidth, int screenHeight)
 
 static void columns(void)
 {
-  int i, j, extra, room, size;
+  int i, j, extra, room, size, width[4];
   for (i = 0; i < 3; i++)
   {
     edges[i][4] = box.width - MARGIN;
-    room = edges[i][4] - minimum[i][0];
+    room = edges[i][4] - minimum[i][spare[i]];
     extra = 0;
-    for (j = 1; j <= 3; j++)
+    for (j = 0; j < 3; j++)
     {
-      room -= minimum[i][j];
-      extra += box.right[i][j-1] - minimum[i][j];
+      room -= minimum[i][held(i, j)];
+      extra += box.right[i][j] - minimum[i][held(i, j)];
     }
-    for (j = 3; j > 0; j--)
+    width[spare[i]] = edges[i][4];
+    for (j = 0; j < 3; j++)
     {
-      size = box.right[i][j-1];
+      int least = minimum[i][held(i, j)];
+      size = box.right[i][j];
       if (extra > room)
-        size = minimum[i][j] + (size - minimum[i][j]) * room / extra;
-      edges[i][j] = edges[i][j+1] - (size & ~1);
+        size = least + (size - least) * room / extra;
+      width[held(i, j)] = size & ~1;
+      width[spare[i]] -= size & ~1;
     }
+    for (j = 0; j < 3; j++)
+      edges[i][j+1] = edges[i][j] + width[j];
   }
 }
 
@@ -89,8 +109,8 @@ static void moveEdge(int group, int index, int x)
   int i, *edge = edges[group];
   edge[index] = clamp(x & ~1, edge[index-1] + minimum[group][index-1],
                       edge[index+1] - minimum[group][index]);
-  for (i = 1; i <= 3; i++)
-    box.right[group][i-1] = edge[i+1] - edge[i];
+  for (i = 0; i < 3; i++)
+    box.right[group][i] = edge[held(group, i) + 1] - edge[held(group, i)];
 }
 
 int layoutWidth(void) { return box.width; }
@@ -112,9 +132,9 @@ int layoutSearchRows(int scroll, int rows, int *first, int *count)
 
 /* The Wimp will not make a pane too short for its scroll arrows (118 units
    with the standard tools). */
-static int queueHeight(int upload)
+static int queueHeight(void)
 {
-  return upload ? 120 : ((box.height - 180) / 2) & ~1;
+  return ((box.height - 180) / 2) & ~1;
 }
 
 /* The Wimp centres sidelogo (346 pixels at 90 dpi) without clipping it.
@@ -275,8 +295,6 @@ void layoutExtent(window_handle win, int height)
       panes[i].content = height;
       if (height < panes[i].height)
         height = panes[i].height;
-      if (ref->win.viewing == ICON_STATISTICS && width < 972)
-        width = 972;
       /* The Wimp redraws the scroll bars even if nothing has changed. */
       if (panes[i].extentWidth == width && panes[i].extentHeight == height)
         return;
@@ -333,8 +351,7 @@ static void place(int index, window_handle win, int top, int height, int title,
 
 static void arrange(int wide)
 {
-  int h = box.height, upload = ref->win.viewing == ICON_UPLOADS;
-  int q = queueHeight(upload);
+  int h = box.height, q = queueHeight();
   columns();
   switch (ref->win.viewing)
   {
@@ -352,7 +369,7 @@ static void arrange(int wide)
       break;
     case ICON_STATISTICS:
       place(0, ref->win.stats, 8, h-124, 0, wide);
-      layoutExtent(ref->win.stats, 700);
+      layoutExtent(ref->win.stats, statsLayout(box.width - MARGIN));
       break;
 #ifndef ENABLE_FILESTORE
     case ICON_UPLOADS:
@@ -360,18 +377,18 @@ static void arrange(int wide)
       break;
 #else
     case ICON_UPLOADS:
+      place(0, ref->win.upload_title, 8, 42, 1, wide);
+      place(1, ref->win.upload, 52, h-188, 0, wide);
+      heading(ref->win.upload_title, "Uploads");
+      break;
 #endif
     case ICON_DOWNLOADS:
-      place(0, upload ? ref->win.upload_title : ref->win.download_title, 8, 42, 1, wide);
-      place(1, upload ? ref->win.upload : ref->win.download, 52, h-180-q, 0, wide);
-      place(2, upload ? ref->win.upqueue_title : ref->win.downqueue_title,
-            h-114-q, 42, 1, wide);
-      place(3, upload ? ref->win.upqueue : ref->win.downqueue, h-70-q, q, 0, wide);
-      heading(upload ? ref->win.upload_title : ref->win.download_title,
-              upload ? "Uploads" : "Downloads");
-      heading(upload ? ref->win.upqueue_title : ref->win.downqueue_title, "Queued");
-      if (upload)
-        resizeIcon(ref->win.upqueue, 0, 0, -q, box.width-MARGIN, q);
+      place(0, ref->win.download_title, 8, 42, 1, wide);
+      place(1, ref->win.download, 52, h-180-q, 0, wide);
+      place(2, ref->win.downqueue_title, h-114-q, 42, 1, wide);
+      place(3, ref->win.downqueue, h-70-q, q, 0, wide);
+      heading(ref->win.download_title, "Downloads");
+      heading(ref->win.downqueue_title, "Queued");
       break;
   }
 }
@@ -428,6 +445,7 @@ void layoutOpen(window_openblock *request)
   os_error *error;
   int first = !count, wide, tall, shown, oldWidth = box.width, oldHeight = box.height;
   FILE *file;
+  screen_mode.screen_mode = -1; /* The cache misses changes of mode string */
   Screen_CacheModeInfo();
   if (!initialised)
   {
@@ -503,15 +521,48 @@ void layoutOpen(window_openblock *request)
     rows(wide);
 }
 
-int layoutColumn(event_pollblock *event)
+/* Page Up, Page Down, and Ctrl with the up and down arrows. */
+BOOL layoutScroll(int code)
+{
+  int i, page;
+  window_state state;
+  for (i = 0; i < count && panes[i].title; i++)
+    ;
+  if (i == count || (code != keycode_PAGEUP && code != keycode_PAGEDOWN &&
+      code != keycode_CTRL_CURSORUP && code != keycode_CTRL_CURSORDOWN) ||
+      Wimp_GetWindowState(panes[i].win, &state))
+    return FALSE;
+  page = panes[i].height - 40;
+  if (code == keycode_CTRL_CURSORUP || code == keycode_CTRL_CURSORDOWN)
+    page = panes[i].extentHeight;
+  if (code == keycode_PAGEDOWN || code == keycode_CTRL_CURSORDOWN)
+    page = -page;
+  state.openblock.scroll.y += page; /* The Wimp stops it at either end. */
+  E(Wimp_OpenWindow(&state.openblock));
+  if (ref->win.viewing == ICON_SEARCH)
+    searchScrolledWindow();
+  return TRUE;
+}
+
+/* The column whose heading this is, or -1. */
+static int titleColumn(mouse_block *mouse)
 {
   int i;
-  mouse_block *mouse = &event->data.mouse;
   for (i = 0; i < count; i++)
     if (panes[i].title && panes[i].win == mouse->window &&
         mouse->icon >= 0 && mouse->icon < 4)
       return mouse->icon;
   return -1;
+}
+
+int layoutColumn(event_pollblock *event)
+{
+  return titleColumn(&event->data.mouse);
+}
+
+BOOL layoutTitle(mouse_block *mouse)
+{
+  return titleColumn(mouse) >= 0;
 }
 
 BOOL layoutClick(event_pollblock *event)

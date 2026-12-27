@@ -130,10 +130,6 @@ window_handle getListWindow(int type)
       win = ref->win.upload;
       break;
 
-    case ICON_UPLOADS + 256:
-      win = ref->win.upqueue;
-      break;
-
     default:
       win = 0;
       break;
@@ -1168,12 +1164,7 @@ int createUploadLine(struct upload *upload, int number)
   selected = upload->selected;
   file     = upload->file;
 
-  // We don't, at present, support queuing
-
-  //if (upload->queued == 0)
-    win    = ref->win.upload;
-  //else
-  //  win    = ref->win.upqueue;
+  win      = ref->win.upload;
 
   if (upload->status == STATUS_DOINGSODALL)
   {

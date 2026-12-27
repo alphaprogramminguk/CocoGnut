@@ -47,12 +47,12 @@ enum { ICON_GNUTELLANET = 1, ICON_UPLOADS, ICON_DOWNLOADS, ICON_SEARCH, ICON_MON
        ICON_GNET_ULTRA_LABEL, ICON_GNET_LABEL, ICON_SEARCH_CURLABEL, ICON_SEARCH_CURTEXT,
        ICON_SEARCH_MENU, ICON_SEARCH_NEWLABEL, ICON_SEARCH_NEWWRITE, ICON_MONITOR_ENABLED,
        ICON_MONITOR_NUMLABEL, ICON_MONITOR_NUMWRITE };
-enum { MAIN = 1, SEARCHTITLE, SEARCHPANE, UPTITLE, UPPANE, UPQTITLE, UPQPANE, WINDOWS };
+enum { MAIN = 1, SEARCHTITLE, SEARCHPANE, UPTITLE, UPPANE, WINDOWS };
 static struct { int rememberWindow; } options;
 static struct reference {
   struct {
     int main, viewing, gnet, gnet_title, search, search_title, smon, stats, upload,
-        upload_title, upqueue, upqueue_title, download, download_title, downqueue,
+        upload_title, download, download_title, downqueue,
         downqueue_title;
     unsigned int *templateSprites;
   } win;
@@ -64,6 +64,9 @@ static struct reference {
   struct { int entries; } monitor;
 } state, *ref = &state;
 static struct { int x, y; } screen_size = {1920, 1280};
+static struct { int screen_mode; } screen_mode;
+enum { keycode_PAGEDOWN = 414, keycode_PAGEUP, keycode_CTRL_CURSORDOWN = 430, keycode_CTRL_CURSORUP };
+static int statsLayout(int width) { (void)width; return 1172; }
 static window_state wimp;
 static int gripBox[4], opens, extents, resizes, redraws[WINDOWS], deepest, scrolls, searchRows;
 static char headings[WINDOWS][32];
@@ -208,8 +211,6 @@ static void checkOpen(void)
   ref->win.search = SEARCHPANE;
   ref->win.upload_title = UPTITLE;
   ref->win.upload = UPPANE;
-  ref->win.upqueue_title = UPQTITLE;
-  ref->win.upqueue = UPQPANE;
   ref->win.viewing = ICON_SEARCH;
   ref->gnet.searchicons = 20;
   layoutOpen(NULL);
@@ -240,12 +241,12 @@ static void checkOpen(void)
   assert(redraws[MAIN] == 1 && !redraws[SEARCHPANE] && !redraws[SEARCHTITLE]);
 
   /* A change of width moves the columns, down to the very last row. */
-  request(100, 1200, 1200, box.height, -1);
+  request(100, 1200, 1300, box.height, -1);
   assert(redraws[SEARCHPANE] == 1 && redraws[SEARCHTITLE] == 1 && scrolls == 1);
   assert(deepest == -searchRows * 40);
 
   /* The grip follows the corner, clear of the status strip. */
-  assert(gripBox[0] == 1200-44 && gripBox[2] == 1200);
+  assert(gripBox[0] == 1300-44 && gripBox[2] == 1300);
   assert(gripBox[1] == -box.height && gripBox[3] == 44-box.height);
 
   /* Clearing the list redraws it all before the extent shrinks. */
@@ -257,10 +258,11 @@ static void checkOpen(void)
   ref->win.viewing = ICON_UPLOADS;
   layoutOpen(NULL);
   request(100, 1200, 1600, 800, -1);
-  assert(!strcmp(headings[UPTITLE], "Uploads: Filename") &&
-         !strcmp(headings[UPQTITLE], "Queued: Filename"));
+  assert(!strcmp(headings[UPTITLE], "Uploads: Filename"));
+  moveEdge(2, 1, 240);
   request(100, 1200, 960, 448, -1);
-  assert(!strcmp(headings[UPTITLE], "Uploads") && !strcmp(headings[UPQTITLE], "Queued"));
+  assert(box.width == NARROWEST);
+  assert(!strcmp(headings[UPTITLE], "Uploads"));
   layoutRemove();
 }
 
@@ -273,6 +275,14 @@ int main(void)
   checkWidths();
   assert(edges[1][1] > 536 && edges[2][1] > 356);
   assert(visible(0, 5000) > 16);
+  /* A wider window shows more of the vendor, not more space after the host. */
+  i = edges[0][1];
+  j = edges[0][3] - edges[0][2];
+  box.width += 400;
+  checkWidths();
+  assert(edges[0][1] == i && edges[0][3] - edges[0][2] == j + 400);
+  box.width -= 400;
+  checkWidths();
   moveEdge(1, 1, 620);
   checkWidths();
   assert(edges[1][1] == 620);
@@ -291,8 +301,7 @@ int main(void)
   fit(1280, 512);
   assert(box.x >= 0 && box.x + layoutWidth() <= 1280);
   assert(box.top <= 512 - 48 && box.top >= layoutHeight());
-  assert(queueHeight(0) >= 120 && layoutHeight()-180-queueHeight(1) >= 120);
-  assert(queueHeight(1) >= 118);
+  assert(queueHeight() >= 120 && layoutHeight()-180-queueHeight() >= 120);
   assert(visible(0, 5000) == 7 && visible(-20, 5000) == 7);
   assert(visible(-40000, 5000) == 7 && visible(-199740, 5000) == 7);
   assert(visible(0, 0) == 0 && visible(0, 3) == 3);
@@ -320,7 +329,7 @@ int main(void)
   assert(box.right[1][0] != INT_MAX);
   restore(file); /* Truncated file also leaves the current layout alone. */
   fclose(file);
-  for (width = 960; width <= LIMIT; width += 2)
+  for (width = NARROWEST; width <= LIMIT; width += 2)
   {
     box.width = width;
     checkWidths();

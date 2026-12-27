@@ -818,12 +818,43 @@ void searchFilter(void)
   fillFilter();
 }
 
+const char *searchFilterHelp(mouse_block *mouse)
+{
+  // Each field is a label followed by its control
+  static const char *const fields[] = {
+    "Only show files with this in their name",
+    "Only show files of this type, for example mp3",
+    "Only show files of at least this many bytes",
+    "Only show files of at most this many bytes",
+    "Leave out computers that are busy or behind a firewall"
+  };
+  if (filterWindow == -1 || mouse->window != filterWindow || mouse->icon < 0)
+    return NULL;
+  if (mouse->icon < 10)
+    return fields[mouse->icon / 2];
+  if (mouse->icon == clear)
+    return "\\Sshow every result again.";
+  if (mouse->icon == cancel)
+    return "\\Sclose this window without changing the filter. You can also press ESCAPE.";
+  return "\\Suse this filter. You can also press RETURN.";
+}
+
 int searchFilterClick(event_pollblock *event)
 {
   icon_handle icon = event->data.mouse.icon;
-  if (filterWindow == -1 || event->data.mouse.window != filterWindow)
+  if (filterWindow == -1)
     return FALSE;
-  if (event->data.mouse.button.data.menu)
+  if (event->type == event_KEY)
+  {
+    if (event->data.key.caret.window != filterWindow)
+      return FALSE;
+    icon = event->data.key.code == 13 ? apply : event->data.key.code == 27 ? cancel : -1;
+    if (icon == -1)
+      Wimp_ProcessKey(event->data.key.code);
+  }
+  else if (event->data.mouse.window != filterWindow)
+    return FALSE;
+  else if (event->data.mouse.button.data.menu)
     return TRUE;
   if (icon == available || icon == available + 1)
     Icon_SetSelect(filterWindow, available, !Icon_GetSelect(filterWindow, available));

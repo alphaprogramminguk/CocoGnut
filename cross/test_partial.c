@@ -146,6 +146,7 @@ typedef int task_handle;
 #define searchStatusChanged() ((void)0)
 #define timeoutReset(...) ((void)0)
 #define discoveryForget(num) ((void)0)
+#define statsFinished(type) ((void)0)
 #define discoveryEnabled() 0
 #define detailsForget(num) ((void)0)
 #define sendPush(num) "No push"

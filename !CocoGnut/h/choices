@@ -10,6 +10,7 @@ extern icon_handle dialogIcon(window_handle w, int x, int top, int width,
                               char *text, int size, int kind);
 extern void choicesApply(void);
 extern void choicesOpen(void (*refresh)(void));
+extern const char *choicesHelp(mouse_block *mouse);
 extern BOOL choicesEvent(event_pollblock *event);
 
 #endif

@@ -5,6 +5,7 @@
 #include "discovery.h"
 #include "options.h"
 #include "details.h"
+#include "stats.h"
 
 #include "poll_handler.h"
 #include "connection_lib.h"
@@ -992,6 +993,7 @@ void transferCompleted(int num)
   download = &ref->gnet.download[num];
 
   download->status = STATUS_COMPLETED;
+  statsFinished(DOWNLOADS);
   discoveryForget(num);
 
   setDownloadStatusText(num, filerActionMove(num) ?

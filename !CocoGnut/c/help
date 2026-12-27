@@ -7,6 +7,9 @@
 
 #include "gui_list.h"
 #include "layout.h"
+#include "choices.h"
+#include "search.h"
+#include "stats.h"
 
 void helpReply(event_pollblock *request, const char *string, ...)
 {
@@ -101,9 +104,26 @@ void helpRequest(event_pollblock *event)
   // Received a request from an interactive help application (e.g. !Help)
 
   mouse_block *pos;
+  const char  *text;
 
   pos = &event->data.message.data.helprequest.where;
 
+  if ((text = choicesHelp(pos)) != NULL || (text = searchFilterHelp(pos)) != NULL)
+    helpReply(event, "%s", text);
+
+  else
+  if (pos->window == -2)
+    helpReply(event, "This is CocoGnut, for finding and sharing files.|M"
+              "\\Sopen its window.|MPress MENU for settings and the manual.");
+
+  else
+  if (layoutTitle(pos))
+    helpReply(event, ref->win.viewing == ICON_SEARCH ?
+              "\\Ssort by this column.|MDrag the edge of a heading to change the "
+              "width of the column." :
+              "Drag the edge of a heading to change the width of the column.");
+
+  else
   if (pos->window == ref->win.main)
   {
     // Main pane window
@@ -116,27 +136,33 @@ void helpRequest(event_pollblock *event)
 
     switch (pos->icon)
     {
+      case ICON_GNUTELLANET_LABEL:
       case ICON_GNUTELLANET: // Gnutellanet icon
         helpReply(event, "View the Gnutellanet connections");
         break;
 
+      case ICON_UPLOADS_LABEL:
       case ICON_UPLOADS: // Uploads icon
         helpReply(event, "View the current uploads");
         break;
 
+      case ICON_DOWNLOADS_LABEL:
       case ICON_DOWNLOADS:
         helpReply(event, "View the current downloads");
         break;
 
+      case ICON_SEARCH_LABEL:
       case ICON_SEARCH:
         helpReply(event, "View the searching window");
         break;
 
+      case ICON_MONITOR_LABEL:
       case ICON_MONITOR:
         helpReply(event, "View all queries passing through this " \
                   "Gnutella node");
         break;
 
+      case ICON_STATISTICS_LABEL:
       case ICON_STATISTICS:
         helpReply(event, "View some statistics of this Gnutella node");
         break;
@@ -146,7 +172,7 @@ void helpRequest(event_pollblock *event)
       case 19:
       case 20: // CocoGnut information icon
         helpReply(event, "This is CocoGnut by Marc Warne|M" \
-                  "© 2004 Alpha Programming");
+                  "© 2026 Alpha Programming");
         break;
 
       case ICON_GNUTELLA: // Status icon - Gnutellanet
@@ -258,17 +284,6 @@ void helpRequest(event_pollblock *event)
   }
 
   else
-  if (pos->window == ref->win.upqueue && ref->win.viewing == ICON_UPLOADS)
-  {
-    if (pos->icon == -1)
-    {
-      // Display Uploads help
-    }
-    else
-      helpRequestList(event, ICON_UPLOADS + 256);
-  }
-
-  else
   if (pos->window == ref->win.upload && ref->win.viewing == ICON_UPLOADS)
   {
     if (pos->icon == -1)
@@ -308,17 +323,8 @@ void helpRequest(event_pollblock *event)
   {
     // Display Statistics help
 
-    switch (pos->icon)
-    {
-      case ICON_STATS_RENTRIES:
-      case ICON_STATS_RSIZE:
-      case ICON_STATS_RESTIMATION:
-      case ICON_STATS_FENTRIES:
-      case ICON_STATS_FSIZE:
-      case ICON_STATS_FLASTED:
-        helpReply(event, "This information concerns keeping track of " \
-                  "Gnutellanet messages and routing them correctly");
-        break;
-    }
+    text = statsHelp(pos->icon);
+    if (text)
+      helpReply(event, "%s", text);
   }
 }

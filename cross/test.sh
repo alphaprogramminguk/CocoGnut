@@ -65,6 +65,17 @@ gcc "${flags[@]}" -I"$work" -I"$zlib" "$here/test_partial.c" "$work"/{ranges,ban
 "$work/test_partial"
 sed -En '/^#define (ICON_STATISTICS |ICON_STATS_|IN |OUT |DESCRIPTOR_|NONDESCRIPTOR_)/p; /^struct stats(_gnet|_core)?$/,/^ *};/p' "$app/h/cocognut" > "$work/stats-types.h"
 sed '/^#include/d' "$app/c/stats" > "$work/stats-code.h"
+python3 - "$app/Templates,fec" > "$work/stats-icons.h" <<'EOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+at = 16
+while not d[at + 12:].startswith(b'stats\r'):
+    at += 24
+w = struct.unpack_from('<I', d, at)[0]
+assert struct.unpack_from('<I', d, w + 84)[0] == 53
+for i in range(53):
+    print('{%d, %d, %d, %d},' % struct.unpack_from('<4i', d, w + 88 + 32 * i))
+EOF
 sed -En '/^#define (ICON_MONITOR |MONITOR_)/p; /^struct monitor$/,/^ *};/p' "$app/h/cocognut" > "$work/monitor-types.h"
 sed -En '/^static int pending;/p; /^void monitor(Init|Resize|NewEntry|Tick)\(/,/^}/p' "$app/c/gui_monitor" > "$work/monitor-code.h"
 sed -En '/^#define FILESTORE_DIR_BUFFER/p; /^void filestoreScanDir\(/,/^}/p' "$app/c/filestore" > "$work/filestore-code.h"

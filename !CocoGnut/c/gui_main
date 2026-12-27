@@ -19,6 +19,7 @@
 #include "gui_monitor.h"
 #include "gnet_route.h"
 #include "stats.h"
+#include "DeskLib:KeyCodes.h"
 #include "search.h"
 #include "magnet.h"
 #include "transfer.h"
@@ -93,6 +94,7 @@ void openNewPanes(int choice)
 
     case ICON_STATISTICS:
       ref->win.stats = Window_Create("stats", 0);
+      statsCreate();
       openWindow(ref->win.main);
       redisplayStats();
       break;
@@ -110,8 +112,6 @@ void openNewPanes(int choice)
       #ifdef ENABLE_FILESTORE
         ref->win.upload = Window_Create("upload", 0);
         ref->win.upload_title = Window_Create("ultitle", 0);
-        ref->win.upqueue = Window_Create("uploadqueue", 0);
-        ref->win.upqueue_title = Window_Create("uqtitle", 0);
         openWindow(ref->win.main);
         uploadView();
       #else
@@ -120,6 +120,42 @@ void openNewPanes(int choice)
       #endif
       break;
   }
+
+  // Pages with nothing to type in still need the keyboard
+  if (choice == ICON_DOWNLOADS || choice == ICON_UPLOADS || choice == ICON_STATISTICS)
+  {
+    caret_block caret = {ref->win.main, -1, {0, 0}, 1 << 25, -1}; // Invisible
+    E(Wimp_SetCaretPosition(&caret));
+  }
+}
+
+static void closeMain(void)
+{
+  Wimp_CloseWindow(ref->win.main);
+  Pane2_Hide(ref->win.main);
+}
+
+static BOOL mainKey(int code)
+{
+  static const char pages[] = {ICON_GNUTELLANET, ICON_UPLOADS, ICON_DOWNLOADS,
+                               ICON_SEARCH, ICON_MONITOR, ICON_STATISTICS};
+  int i = 0;
+  switch (code)
+  {
+    case keycode_F1:
+      E(OS_CLI("Filer_Run <CocoGnut$Dir>.!Help"));
+      return TRUE;
+    case keycode_CTRL_F2:
+      closeMain();
+      return TRUE;
+    case keycode_CTRL_TAB:
+    case keycode_CTRL_SHIFT_TAB:
+      while (i < 5 && pages[i] != ref->win.viewing)
+        i++;
+      openNewPanes(pages[(i + (code == keycode_CTRL_TAB ? 1 : 5)) % 6]);
+      return TRUE;
+  }
+  return layoutScroll(code);
 }
 
 void removeGnets(void)
@@ -347,10 +383,6 @@ BOOL click(event_pollblock *event, void *passed)
                 event->data.mouse.pos.y);
 
       ref->menu.current = ref->menu.upload;
-    }
-    else
-    if (winh == ref->win.upqueue && viewing == ICON_UPLOADS)
-    {
     }
   }
   else
@@ -820,12 +852,10 @@ BOOL pollCloseWindow(event_pollblock *event, void *passed)
   if (desktopEvent(event))
     return TRUE;
 
-  Wimp_CloseWindow(event->data.openblock.window);
-
   if (event->data.openblock.window == ref->win.main)
-  {
-    Pane2_Hide(ref->win.main);
-  }
+    closeMain();
+  else
+    Wimp_CloseWindow(event->data.openblock.window);
 
   return(TRUE);
 }
@@ -1266,6 +1296,8 @@ BOOL keyPressed(event_pollblock *event)
         }
         break;
     }
+    if (!found)
+      found = mainKey(keyblock->code);
   }
 
   if (!found)

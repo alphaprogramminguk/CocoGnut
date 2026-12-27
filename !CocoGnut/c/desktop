@@ -22,6 +22,8 @@ BOOL desktopEvent(event_pollblock *event)
   int col;
   if (choicesEvent(event) || detailsEvent(event) || diagnosticsEvent(event))
     return TRUE;
+  if (event->type == event_KEY)
+    return searchFilterClick(event);
   if (event->type != event_CLICK)
     return FALSE;
   if (searchFilterClick(event) || layoutClick(event))

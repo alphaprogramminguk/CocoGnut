@@ -201,7 +201,35 @@ Search and Monitor
   be offensive. You can turn the monitor off in its window.
 
 Statistics
-  Counts of the different types of network message sent and received.
+  What CocoGnut has done since you started it, what you are sharing, and
+  counts of the different types of network message sent and received. The
+  figures start again from zero each time.
+
+Keyboard
+--------
+
+Ctrl-Tab, Ctrl-Shift-Tab
+  Move to the next or previous page of the main window.
+
+Page Up, Page Down
+  Scroll the page. Hold Ctrl and press up or down to go to the top or
+  bottom.
+
+F1
+  Open this manual.
+
+Ctrl-F2
+  Close the main window.
+
+In Choices, Tab and Shift-Tab or the up and down arrows move between the
+boxes you can type in. Return saves and Escape cancels. As usual on RISC OS,
+use the mouse for ticks and buttons.
+
+Interactive help
+----------------
+
+Run !Help from Apps on the icon bar, then rest the pointer on something in
+CocoGnut to see what it does.
 
 Checking your connection
 ------------------------

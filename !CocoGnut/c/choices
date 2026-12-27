@@ -10,6 +10,7 @@ window_handle dialogCreate(char *title, int width, int height)
   window_block b;
   window_handle w;
   memset(&b, 0, sizeof(b));
+  screen_mode.screen_mode = -1; // The cache misses changes of mode string
   Screen_CacheModeInfo();
   b.flags.data.newflags = b.flags.data.moveable = b.flags.data.autoredraw = 1;
   b.flags.data.titlebar = b.flags.data.closeicon = b.flags.data.backicon = 1;
@@ -94,7 +95,7 @@ icon_handle dialogIcon(window_handle w, int x, int top, int width,
       i->workarearect.max.y += 4;
       i->flags.data.buttontype = iconbtype_WRITABLE;
       i->flags.value |= icon_BORDER | icon_FILLED;
-      i->data.indirecttext.validstring = kind == DLG_NUMBER ? "A0-9;R2;Pptr_write" : "R2;Pptr_write";
+      i->data.indirecttext.validstring = kind == DLG_NUMBER ? "A0-9;R2;Pptr_write;Kta" : "R2;Pptr_write;Kta";
       break;
   }
   if (Wimp_CreateIcon(&b, &handle))
@@ -210,6 +211,24 @@ static void saveChoices(void)
   Wimp_CloseWindow(window);
   if (changed)
     changed();
+}
+
+const char *choicesHelp(mouse_block *mouse)
+{
+  int i;
+  if (window == -1 || mouse->window != window || mouse->icon < 0)
+    return NULL;
+  for (i = 0; i < OPTION_COUNT; i++)
+    if (mouse->icon == controls[i] ||
+        mouse->icon == controls[i] + (fields[i].max == 1 ? 1 : -1))
+      return fields[i].help;
+  if (mouse->icon == save)
+    return "\\Ssave and use these settings. You can also press RETURN.";
+  if (mouse->icon == cancel)
+    return "\\Sclose this window without saving. You can also press ESCAPE.";
+  if (mouse->icon == advanced)
+    return "\\Sedit all of the settings, including the ones not shown here, as text.";
+  return NULL;
 }
 
 BOOL choicesEvent(event_pollblock *event)
