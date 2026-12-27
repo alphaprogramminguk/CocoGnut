@@ -10,6 +10,9 @@
 #include "transfer.h"
 #include "gui_main.h"
 #include "search.h"
+#include "stats.h"
+#include "gui_monitor.h"
+#include "bg_file.h"
 
 char desktopHosts[MAX_DOWNLOADS][16];
 char desktopInfo[MAX_DOWNLOADS][64];
@@ -131,6 +134,7 @@ void desktopProgress(unsigned int now)
   if (now - last < 25)
     return;
   last = now;
+  monitorTick();
   for (i = 0; i < MAX_DOWNLOADS; i++)
   {
     struct download *d = &ref->gnet.download[i];
@@ -177,7 +181,7 @@ void desktopTick(void)
   for (i = 0; i < MAX_DOWNLOADS; i++)
   {
     struct download *d = &ref->gnet.download[i];
-    if (options.autoClear && d->status == STATUS_COMPLETED)
+    if (options.autoClear && d->status == STATUS_COMPLETED && !filerActionWaiting(i))
       clearDownload(i);
     else if (ref->win.viewing == ICON_DOWNLOADS && !d->queued &&
              (d->status == STATUS_CONNECTED || d->status == STATUS_CHECKING))
@@ -190,6 +194,7 @@ void desktopTick(void)
     }
   }
   searchStatusTick();
+  statsTick();
   detailsTick();
   diagnosticsTick();
 }

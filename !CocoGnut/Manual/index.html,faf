@@ -103,7 +103,7 @@
       <tr><th scope="row"><code>MaxDownloadSpeed</code><br><code>MaxUploadSpeed</code></th><td>Separate limits for all incoming and outgoing file data, in KiB per second. Both default to 0 (unlimited). These limits don't include network messages, headers or Tiger trees.</td></tr>
       <tr><th scope="row"><code>DownloadTimeout</code></th><td>Seconds to allow for 4KB of progress, from 5 to 3600. Normally 60.</td></tr>
       <tr><th scope="row"><code>UseTigerTrees</code></th><td>Normally on. Turn off to skip fetching trees for individual pieces. This doesn't turn off final checksum checks.</td></tr>
-      <tr><th scope="row"><code>AutoClearCompleted</code></th><td>Remove finished downloads from the list automatically. Normally off.</td></tr>
+      <tr><th scope="row"><code>AutoClearCompleted</code></th><td>Remove finished downloads from the list after the move to the completed folder succeeds. Normally off. If a move fails, move the file yourself before clearing its entry, quitting CocoGnut or starting another download with the same name.</td></tr>
       <tr><th scope="row"><code>GroupResults</code></th><td>Show matching copies together. Normally on.</td></tr>
       <tr><th scope="row"><code>HideUnavailable</code></th><td>Hide busy hosts and those needing a push connection. Normally off.</td></tr>
       <tr><th scope="row"><code>RememberSearches</code></th><td>Reopen searches on startup. Switch off to forget searches when you quit.</td></tr>

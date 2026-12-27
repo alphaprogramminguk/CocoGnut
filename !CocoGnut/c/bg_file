@@ -75,17 +75,31 @@ void filerOpenFolder(int num)
 }
 
 // As in downloadRestore, a paused download owns its path before its first write.
-static int reservedPath(int num, const char *path)
+// A completed one owns its paths until its file has left the first of them, as
+// the move may have failed or Filer_Action may not have finished.
+int reservedPath(int num, const char *path)
 {
   int i;
   for (i = 0; i < MAX_DOWNLOADS; i++)
   {
     struct download *other = &ref->gnet.download[i];
     if (i != num && other->status != STATUS_DOINGSODALL &&
-        other->status != STATUS_COMPLETED && !strcasecmp(other->pathname, path))
+        (!strcasecmp(other->pathname, path) ||
+         (other->destination && !strcasecmp(other->destination, path))) &&
+        (other->status != STATUS_COMPLETED ||
+         Filing_GetObjType(other->pathname) != filing_NOTFOUND))
       return TRUE;
   }
   return FALSE;
+}
+
+int filerActionWaiting(int num)
+{
+  // Is this completed file still in the download directory? Its row is all
+  // that stops a new download of the same name from continuing it
+
+  struct download *d = &ref->gnet.download[num];
+  return !d->moved && Filing_GetObjType(d->pathname) != filing_NOTFOUND;
 }
 
 int filerActionMove(int num)
@@ -98,6 +112,7 @@ int filerActionMove(int num)
   char to[1024], other[1024], leaf[256];
   int  i, base;
 
+  d->moved = FALSE;
   if ((size_t)snprintf(to, sizeof(to), "%s.%s", ref->gnet.settings.dir_complete,
                        filename) >= sizeof(to))
     return FALSE;
@@ -127,6 +142,7 @@ int filerActionMove(int num)
   {
     free(d->pathname);
     d->pathname = target;
+    d->moved = TRUE;
     return TRUE;
   }
 

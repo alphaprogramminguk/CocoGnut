@@ -7,106 +7,56 @@
 #include "gui_main.h"
 #include "layout.h"
 
-void monitorReInit(int entries)
+static int pending;
+
+void monitorResize(char *text)
 {
-  void *oldIndir;
-  //void *newIndir;
-  int  i, difference;
-
-  oldIndir = ref->monitor.indir;
-  ref->monitor.indir = calloc(entries, MONITOR_INDIRSIZE);
-
-  // Copy the old memory details across
-
-  difference = entries - ref->monitor.entries;
-
-  if (difference >= 0)
+  char *end, *rows;
+  long entries;
+  int i, old = ref->monitor.entries;
+  int keep;
+  // The main window can retain the caret after the monitor pane is deleted.
+  if (ref->win.viewing != ICON_MONITOR)
+    return;
+  entries = strtol(text, &end, 10);
+  if (*end || entries < 1 || entries > 999)
   {
-    // There are more entries in this monitor than the old one
-
-    memcpy(ref->monitor.indir + (difference * MONITOR_INDIRSIZE),
-           oldIndir, ref->monitor.entries * MONITOR_INDIRSIZE);
-
-    if (ref->win.viewing == ICON_MONITOR)
-    {
-    }
-  }
-  else
-  {
-    // There are less entries than before
-
-    memcpy(ref->monitor.indir, oldIndir - (difference * MONITOR_INDIRSIZE),
-           entries * MONITOR_INDIRSIZE);
-  }
-
-  free(oldIndir);
-
-  //newIndir = realloc(ref->monitor.indir, entries * MONITOR_INDIRSIZE);
-
-  if (ref->monitor.indir == NULL)
-  {
-    errorReport(0, "Monitor allocation failed");
-    ref->monitor.active = FALSE;
+    errorReport(0, "Enter a number of monitor rows between 1 and 999");
     return;
   }
-
-  // difference = entries - ref->monitor.entries;
-
-  /*
-
-    'New code' - old code was better!
-
-  if (difference >= 0)
+  if (entries == old)
+    return;
+  keep = entries < old ? entries : old;
+  rows = calloc(entries, MONITOR_INDIRSIZE);
+  if (!rows)
   {
-    // There are more entries in this monitor than the old one
-
-    if (ref->win.viewing == ICON_MONITOR)
-    {
-      E(_swix(Wimp_ForceRedraw, _INR(0,5), ref->win.smon,
-        0, -44 * entries, 972, -44 * ref->monitor.entries));
-    }
-
-    // Zero all the other data
-
-    memset(newIndir + (ref->monitor.entries * MONITOR_INDIRSIZE), 0,
-           difference * MONITOR_INDIRSIZE);
+    errorReport(0, "Monitor allocation failed");
+    return;
   }
-
-  ref->monitor.indir = newIndir;
-  */
-
-  if (ref->win.viewing == ICON_MONITOR)
-  {
-    // We have to delete all the previous icons
-
-    for (i = 1; i <= ref->monitor.entries; i++)
-    {
-      Wimp_DeleteIcon(ref->win.smon, i);
-
-      // Wimp_ForceRedraw
-
-      E(SWI(5, 0, 0x400D1, ref->win.smon,
-        0, -44 * i, layoutEdge(ICON_MONITOR, 4), -44 * (i - 1)));
-    }
-
-    checkWindowHeight(ref->win.smon, ref->monitor.entries * 44);
-  }
-
-  ref->monitor.active  = TRUE;
+  memcpy(rows + (entries - keep) * MONITOR_INDIRSIZE,
+         ref->monitor.indir + (old - keep) * MONITOR_INDIRSIZE,
+         keep * MONITOR_INDIRSIZE);
+  // The old indirect text must live until its icons have gone.
+  for (i = 1; i <= old; i++)
+    Wimp_DeleteIcon(ref->win.smon, i);
+  free(ref->monitor.indir);
+  ref->monitor.indir = rows;
   ref->monitor.entries = entries;
+  monitorView();
+  Window_ForceWholeRedraw(ref->win.smon);
+  pending = FALSE;
 }
 
 void monitorInit(void)
 {
-  ref->monitor.indir   = calloc(1, MONITOR_INDIRSIZE);
-  ref->monitor.entries = 1;
+  ref->monitor.indir   = calloc(MONITOR_ENTRIES, MONITOR_INDIRSIZE);
+  ref->monitor.entries = MONITOR_ENTRIES;
+  ref->monitor.active = TRUE;
 
   if (ref->monitor.indir == NULL)
   {
     errorReportFatal(0, "Monitor allocation failed. Quitting.");
   }
-
-  monitorReInit(MONITOR_ENTRIES);
 }
 
 void monitorView(void)
@@ -157,8 +107,8 @@ void monitorView(void)
 
 void monitorNewEntry(char entry[])
 {
-  char *location, *local;
-  int i, entries;
+  char *local;
+  int entries;
 
   entries = ref->monitor.entries;
 
@@ -167,12 +117,8 @@ void monitorNewEntry(char entry[])
 
   // Copy all the memory 'up'
 
-  for (i = 0; i < entries - 1; i++)
-  {
-    location = &ref->monitor.indir[i * MONITOR_INDIRSIZE];
-
-    memcpy(location, location + MONITOR_INDIRSIZE, MONITOR_INDIRSIZE);
-  }
+  memmove(ref->monitor.indir, ref->monitor.indir + MONITOR_INDIRSIZE,
+          (entries - 1) * MONITOR_INDIRSIZE);
 
   // Set the text at the bottom
 
@@ -181,15 +127,14 @@ void monitorNewEntry(char entry[])
            MONITOR_INDIRSIZE, local ? local : "");
   free(local);
 
-  if (ref->win.viewing == ICON_MONITOR)
-  {
-    // Redraw the icons
+  pending = TRUE;
+}
 
-    // Wimp_ForceRedraw
-
-    E(SWI(5, 0, 0x400D1, ref->win.smon,
-          0, -44 * entries, layoutEdge(ICON_MONITOR, 4), 0));
-  }
+void monitorTick(void)
+{
+  if (pending && ref->win.viewing == ICON_MONITOR)
+    Window_ForceWholeRedraw(ref->win.smon);
+  pending = FALSE;
 }
 
 void monitorEnabledClicked(void)

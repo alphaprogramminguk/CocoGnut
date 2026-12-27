@@ -491,7 +491,7 @@ static void piecesTests(void)
   assert(disk == span && !piecesCulprit(tree));
   damage = 0;
   received = disk;
-  assert(piecesResume(tree, 7, received) == PIECE_OK);
+  assert(piecesResume(tree, 7, &received, prefix, 1) == PIECE_OK);
   sample[span] ^= 1;
   assert(piecesWrite(tree, 7, &received, sample + span, span, hosts[1].ip) == PIECE_BAD);
   assert(disk == span && received == span && piecesCulprit(tree) == hosts[1].ip);
@@ -506,11 +506,11 @@ static void piecesTests(void)
 
   fetch(PIECE_OK);
   prefix = disk = received = span + 37;
-  while (piecesResume(tree, 7, received) == PIECE_MORE) {}
+  while (piecesResume(tree, 7, &received, received, 1) == PIECE_MORE) {}
   sample[prefix] ^= 1;
   assert(piecesWrite(tree, 7, &received, sample + prefix, size - prefix, 1) == PIECE_BAD);
   assert(disk == prefix && received == prefix && !piecesCulprit(tree));
-  assert(piecesResume(tree, 7, received) == PIECE_OK);
+  assert(piecesResume(tree, 7, &received, prefix, 1) == PIECE_OK);
   truncateError = 1;
   assert(piecesWrite(tree, 7, &received, sample + prefix, size - prefix, 1) == PIECE_IO);
   assert(received == prefix);

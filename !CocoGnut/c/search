@@ -10,6 +10,7 @@
 #include "gui_main.h"
 #include "gnet_route.h"
 #include "gui_list.h"
+#include "layout.h"
 #include "namefont.h"
 #include "download.h"
 #include "queryqueue.h"
@@ -129,7 +130,7 @@ void removeSearchIcons(void)
 
   // Redraw the window
 
-  Window_ForceWholeRedraw(ref->win.search);
+  layoutRedraw(ref->win.search);
 }
 
 void searchView(void)
@@ -408,11 +409,15 @@ static void refreshHits(struct search *s, int firstNew, int oldCapacity)
         before[i].count != s->array[before[i].index].count)
       break;
   // Even a failed append can relocate indirected icon buffers.
-  if (oldCapacity != s->arraysize || i < icons ||
-      (icons < getAmountSearch() && rowCount != oldRows))
+  if (oldCapacity != s->arraysize || i < icons)
     redrawSearch(ref->gnet.selectedsearch);
   else if (rowCount != oldRows)
+  {
     checkWindowHeight(ref->win.search, rowCount * 40);
+    if (updateSearchIcons())
+      Window_ForceRedraw(ref->win.search, 0, -40 * rowCount,
+                         listTitleXpos(ICON_SEARCH, 4), -40 * oldRows);
+  }
 }
 
 int queryHitReturned(const struct gnet_id *id, struct wireHits *hits)
@@ -658,19 +663,21 @@ void deleteSearchIcons(void)
   }
 }
 
-void searchScrolledWindow(event_pollblock *event)
+void searchScrolledWindow(void)
 {
-  // we need to note down the current scroll position (called from the
-  // pollOpenWindow function)
+  // Called after the search pane has been scrolled or resized. The Wimp may
+  // have limited the scroll position, so note down the one it used
+
+  convert_block coords;
 
   if (!ref->gnet.searches)
     return;
-  ref->gnet.search[ref->gnet.selectedsearch].windowpos =
-    event->data.openblock.scroll.y;
+  Window_GetCoords(ref->win.search, &coords);
+  ref->gnet.search[ref->gnet.selectedsearch].windowpos = coords.scroll.y;
 
-  // Redraw icons in the search window
+  // The Wimp redraws whatever this exposed, so only the icons are needed
 
-  redrawSearch(ref->gnet.selectedsearch);
+  updateSearchIcons();
 }
 
 struct result *searchSelected(void)

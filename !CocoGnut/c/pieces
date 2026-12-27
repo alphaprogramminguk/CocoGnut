@@ -238,36 +238,51 @@ int piecesCulprit(const struct pieces *p)
   return p->mixed ? 0 : p->contributor;
 }
 
-enum pieceResult piecesResume(struct pieces *p, int file, unsigned int received)
+// Never shorten the file we found, even if it ends inside a bad piece.
+static int rollback(struct pieces *p, int file, unsigned int *received)
+{
+  unsigned int keep = p->verified > p->original ? p->verified : p->original;
+  if (!bigTruncate(file, keep))
+    return 0;
+  *received = keep;
+  p->position = p->verified;
+  return 1;
+}
+
+enum pieceResult piecesResume(struct pieces *p, int file, unsigned int *received,
+                              unsigned int original, int trusted)
 {
   static unsigned char buf[16384];
-  int n = smaller(sizeof(buf), received - p->position);
-  p->original = received;
+  int n = smaller(sizeof(buf), *received - p->position);
+  // A forged hint can make half the file one piece. Do not let it discard
+  // what earlier connections fetched. Usual trees have at least nine levels.
+  p->original = !trusted && p->tree->span > 65536 && p->tree->span > p->size / 256 ?
+                *received : original;
   if (n && bigRead(file, buf, n, p->position) != n)
     return PIECE_IO;
   if (!verify(p, buf, n, 0))
-    return PIECE_BAD;
-  return p->position < received ? PIECE_MORE : PIECE_OK;
+  {
+    // The position is the end of the bad piece. We can only replace our part.
+    if (!trusted || p->position <= original)
+      return PIECE_BAD;
+    return rollback(p, file, received) ? PIECE_MORE : PIECE_IO;
+  }
+  return p->position < *received ? PIECE_MORE : PIECE_OK;
 }
 
 enum pieceResult piecesWrite(struct pieces *p, int file, unsigned int *received,
                              const void *data, unsigned int length, int ip)
 {
-  unsigned int keep;
   if (p && (p->position != *received || length > p->size - p->position))
     return PIECE_IO;
   if (!bigWrite(file, data, length, *received))
-    return PIECE_IO;
-  if (p && !verify(p, data, length, ip))
   {
-    // Never shorten the file we found, even if it ends inside a bad piece.
-    keep = p->verified > p->original ? p->verified : p->original;
-    if (!bigTruncate(file, keep))
-      return PIECE_IO;
-    *received = keep;
-    p->position = p->verified;
-    return PIECE_BAD;
+    if (p)
+      bigTruncate(file, *received); // It may have written some of it
+    return PIECE_IO;
   }
+  if (p && !verify(p, data, length, ip))
+    return rollback(p, file, received) ? PIECE_BAD : PIECE_IO;
   *received += length;
   return PIECE_OK;
 }

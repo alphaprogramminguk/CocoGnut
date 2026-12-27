@@ -9,6 +9,7 @@ enum { FALSE, TRUE, MAX_DOWNLOADS = 3 };
 enum { STATUS_DOINGSODALL, STATUS_RESERVED, STATUS_COMPLETED };
 struct download {
   char *filename_riscos, *pathname, *destination;
+  char moved;
   int status;
   unsigned int size;
 };
@@ -16,6 +17,7 @@ static struct {
   struct {
     struct download download[MAX_DOWNLOADS];
     struct { char *dir_complete; } settings;
+    struct { char *dir_download; } config;
   } gnet;
   struct {
     struct {

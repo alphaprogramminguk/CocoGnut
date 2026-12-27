@@ -24,7 +24,7 @@ extern void search_CreateInfoIcon(struct result *result,
 extern int createSearchLine(struct result *result, int number);
 extern void createSearchLineRedraw(struct result *result, int number);
 extern int getFirstSearch(void);
-extern int getAmountSearch(void);
+extern int updateSearchIcons(void);
 extern void redrawSearch(int searchnum);
 extern int transfer_CreateFilenameIcon(int selected, char *filename, char *fontname,
                                        window_handle win, int number,

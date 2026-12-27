@@ -68,8 +68,10 @@ static int downloadReady(int num)
   // nothing to ask the other end for
 
   struct download *download;
+  unsigned int    before;
 
   download = &ref->gnet.download[num];
+  before   = download->received;
   download->received = 0;
 
   if (Filing_GetObjType(download->pathname) == filing_DIRECTORY)
@@ -89,6 +91,11 @@ static int downloadReady(int num)
     downloadCloseConnection(num, "Cannot check file size", FALSE);
     return FALSE;
   }
+
+  // Unless it is just as we left it, the file is not ours to shorten
+
+  if (download->received != before || download->received < download->originalExtent)
+    download->originalExtent = download->received;
 
   if (download->received > download->size)
   {
@@ -294,7 +301,7 @@ void downloadPreparePoll(int num)
 {
   struct download *d = &ref->gnet.download[num];
   enum pieceResult result;
-  unsigned int extent, start;
+  unsigned int extent, start, before;
 
   if (d->preparing == FETCH_TREE)
   {
@@ -333,9 +340,18 @@ void downloadPreparePoll(int num)
     return;
   }
   start = Time_Monotonic();
+  before = d->received;
   do
-    result = piecesResume(d->pieces, d->file, d->received);
+    result = piecesResume(d->pieces, d->file, &d->received, d->originalExtent,
+                          d->sources.root.present == 2);
   while (result == PIECE_MORE && Time_Monotonic() - start < 2);
+  if (d->ranges && d->received != before)
+  {
+    // These would start after the bad data that has gone. Use one source,
+    // and let downloadSchedule add the others.
+    rangesFree(d->ranges);
+    d->ranges = NULL;
+  }
   if (result == PIECE_MORE)
     return;
   if (result == PIECE_IO || (result == PIECE_BAD && d->sources.root.present == 2))
@@ -506,7 +522,6 @@ void downloadStart(int num)
 
   if (!downloadReady(num))
     return;
-  download->originalExtent = download->received;
 
   download->push = FALSE;
   s = &download->sources;
@@ -603,7 +618,7 @@ static void downloadInitial(int num, int paused, int restoring)
     // Show the saved prefix without opening a socket or completing the file.
     unsigned int extent;
     if (downloadExtent(d->pathname, &extent) && extent <= d->size)
-      d->received = extent;
+      d->received = d->originalExtent = extent;
     downloadPause(num);
     return;
   }
@@ -729,20 +744,15 @@ static int addDownload(struct result *result, int paused, const struct wireHost 
   sprintf(download->pathname, "%s.%s", ref->gnet.config.dir_download,
           download->filename_riscos);
 
-  for (i = 0; i < MAX_DOWNLOADS; i++)
+  if (reservedPath(dlnum, download->pathname))
   {
-    struct download *other = &ref->gnet.download[i];
-    if (other->status != STATUS_DOINGSODALL && other->status != STATUS_COMPLETED &&
-        !strcasecmp(other->pathname, download->pathname))
-    {
-      errorReport(0, "Another download already uses %s", download->filename_riscos);
-      free(download->filename);
-      free(download->localname);
-      free(download->fontname);
-      free(download->filename_riscos);
-      free(download->pathname);
-      return FALSE;
-    }
+    errorReport(0, "Another download already uses %s", download->filename_riscos);
+    free(download->filename);
+    free(download->localname);
+    free(download->fontname);
+    free(download->filename_riscos);
+    free(download->pathname);
+    return FALSE;
   }
 
   download->index     = result->index;

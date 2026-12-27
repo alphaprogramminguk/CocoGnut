@@ -807,7 +807,7 @@ BOOL pollOpenWindow(event_pollblock *event, void *passed)
 
   Wimp_OpenWindow(&event->data.openblock);
   if (ref->win.viewing == ICON_SEARCH && window == ref->win.search)
-    searchScrolledWindow(event);
+    searchScrolledWindow();
   return TRUE;
 }
 
@@ -1222,7 +1222,6 @@ void updateSentReceived(int num)
 
 BOOL keyPressed(event_pollblock *event)
 {
-  int           entries;
   // mainpro icon 27 holds an extra byte to detect overlong pasted links.
   char          tempstring[MAGNET_MAX + 2], found = FALSE;
   key_block     *keyblock;
@@ -1247,15 +1246,7 @@ BOOL keyPressed(event_pollblock *event)
           Icon_GetText(ref->win.main, ICON_MONITOR_NUMWRITE,
                        tempstring);
 
-          if (sscanf(tempstring, "%d", &entries) == EOF)
-          {
-            errorReport(0, "You may only enter an integer in this icon");
-          }
-          else
-          {
-            monitorReInit(entries);
-            monitorView();
-          }
+          monitorResize(tempstring);
 
           found = TRUE;
         }

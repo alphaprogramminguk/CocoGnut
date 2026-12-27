@@ -1,5 +1,7 @@
 // CocoGnut Filestore functions
 
+#include <stddef.h>
+
 #include "cocognut.h"
 #include "filestore.h"
 
@@ -15,6 +17,7 @@
 
 #ifdef ENABLE_FILESTORE
 #define Desk_filing_MAXLEAFLEN 256
+#define FILESTORE_DIR_BUFFER 2048 // Per level of directory, while scanning
 
 static char *filestoreFoldName(char *leafname)
 {
@@ -163,10 +166,13 @@ void filestoreScanDir(char *location)
   // Main function to scan a directory for all files and record them
   // into the database
 
-  int                      offset = 0, dirnum, filenum, numRead, dbNum;
+  int                      offset = 0, dirnum, filenum, numRead = 0, dbNum, previous;
   char                     *tempDirName;
   struct filestore         *filestore;
-  filing_fulldirentry      entry;
+  filing_fulldirentry      single, *entry = NULL;
+  char                     *batch, *end, *terminator = NULL;
+  size_t                   left;
+  os_error                 *error;
   #ifdef ENABLE_DATABASE
     int                    returnval, cols;
     char                   *escaped;
@@ -265,20 +271,67 @@ void filestoreScanDir(char *location)
 
   // OS_GBPB 11 doesn't get filetype information
 
-  while (offset != -1)
+  // Each call makes the filing system find the directory again, which is
+  // slow on old discs and networks, so read many entries at a time. If there
+  // is no memory for that, one at a time still works
+
+  batch = malloc(FILESTORE_DIR_BUFFER);
+
+  while (numRead > 0 || offset != -1)
   {
     //E(SWI(7, 5, SWI_OS_GBPB, 11, location, &entry, 1, offset, 255, "*",
     //      NULL, NULL, NULL, &numRead, &offset));
 
-    numRead = 1;
-
-    E(Filing_ReadFullDirEntry(location, &entry, &numRead, &offset,
-      255, "*"));
-
     if (numRead == 0)
-      break;
+    {
+      entry   = batch == NULL ? &single : (filing_fulldirentry *)batch;
+      numRead = batch == NULL ? 1 : FILESTORE_DIR_BUFFER;
 
-    if (entry.objtype == filing_FILE)
+      previous = offset;
+
+      error = Filing_ReadFullDirEntry(location, entry, &numRead, &offset,
+        batch == NULL ? sizeof(single) : FILESTORE_DIR_BUFFER, "*");
+
+      if (error != NULL)
+      {
+        swiError(error);
+        break; // The buffer and counts are not to be trusted
+      }
+
+      // There may be none before the end, so only the offset says when to
+      // stop, unless it has not moved either
+
+      if (numRead == 0 && offset == previous)
+      {
+        errorReport(0, "Could not read all of %s", location);
+        break;
+      }
+
+      continue;
+    }
+
+    // A filing system that miscounts must not send us past the end
+
+    end = batch == NULL ? (char *)(&single + 1) : batch + FILESTORE_DIR_BUFFER;
+
+    left = end - (char *)entry;
+
+    if (left > offsetof(filing_fulldirentry, name))
+    {
+      left -= offsetof(filing_fulldirentry, name);
+      terminator = memchr(entry->name, 0, left < sizeof(entry->name)
+                                          ? left : sizeof(entry->name));
+    }
+    else
+      terminator = NULL;
+
+    if (terminator == NULL)
+    {
+      errorReport(0, "Could not read all of %s", location);
+      break;
+    }
+
+    if (entry->objtype == filing_FILE)
     {
       // This is a FILE
 
@@ -293,12 +346,13 @@ void filestoreScanDir(char *location)
         {
            errorReportFatal(0, "Unable to extend file vector - %d" \
                              "files processed", filenum);
+           free(batch);
            return;
         }
       }
 
       filestore->entries++;
-      filestore->shared_kbytes += (unsigned int)entry.length >> 10;
+      filestore->shared_kbytes += (unsigned int)entry->length >> 10;
 
       // Save file information
 
@@ -306,7 +360,7 @@ void filestoreScanDir(char *location)
         // Escape the location and see whether it already exists in the
         // database (create it if it doesn't)
 
-        filestoreInsertFile(&entry, dirnum, &dbNum);
+        filestoreInsertFile(entry, dirnum, &dbNum);
       #else
         dbNum = filenum;
       #endif
@@ -318,21 +372,21 @@ void filestoreScanDir(char *location)
       file = &filestore->array[filenum];
 
       file->num            = dbNum;
-      file->filename_lower = filestoreFoldName(entry.name);
+      file->filename_lower = filestoreFoldName(entry->name);
 
       #ifndef ENABLE_DATABASE
-        file->filename       = malloc(strlen(entry.name) + 1);
-        convertFilenameROS(entry.name, file->filename, FALSE);
+        file->filename       = malloc(strlen(entry->name) + 1);
+        convertFilenameROS(entry->name, file->filename, FALSE);
 
         file->dir       = &ref->gnet.filestore.dir[dirnum];
-        file->size      = entry.length;
+        file->size      = entry->length;
         strcpy(file->sha1, "*");
         file->bitrate   = 0;
         file->seconds   = 0;
 
         debug(DEBUG_FILESTORE, DEBUG_AUTOACTION,
              "Filestore: Added %d:\"%s\" (dir:%d,len:%d)\n",
-             filenum, file->filename, dirnum, entry.length);
+             filenum, file->filename, dirnum, entry->length);
       #endif
     }
     else
@@ -341,14 +395,28 @@ void filestoreScanDir(char *location)
 
       // Recursively call this function
 
-      tempDirName = malloc(strlen(location) + strlen(entry.name) + 2);
-      sprintf(tempDirName, "%s.%s", location, entry.name);
+      tempDirName = malloc(strlen(location) + strlen(entry->name) + 2);
+      if (tempDirName == NULL)
+        errorReport(0, "Not enough memory to read all of %s", location);
+      else
+      {
+        sprintf(tempDirName, "%s.%s", location, entry->name);
 
-      filestoreScanDir(tempDirName);
+        filestoreScanDir(tempDirName);
 
-      free(tempDirName);
+        free(tempDirName);
+      }
     }
+
+    // The next one starts at the word after this name
+
+    terminator++;
+    terminator += -(terminator - (char *)entry) & 3;
+    entry = (filing_fulldirentry *)terminator;
+    numRead--;
   }
+
+  free(batch);
 }
 
 void filestoreCreate(void)

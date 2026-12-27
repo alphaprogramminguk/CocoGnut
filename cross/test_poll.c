@@ -151,6 +151,7 @@ static unsigned int verified;
 #define nameForFont(name) NULL
 #define convertFilenameROS(name,out,flag) strcpy(out, name)
 #define matchSource(...) abort()
+#define reservedPath(...) FALSE
 #define createDownloadLine(d,pos) (pos)
 static void downloadFlipPosition(int num)
 {

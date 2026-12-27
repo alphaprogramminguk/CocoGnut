@@ -10,7 +10,8 @@ enum pieceResult { PIECE_OK, PIECE_MORE, PIECE_UNAVAILABLE, PIECE_IO, PIECE_BAD 
 struct pieces *piecesStart(struct wireHost host, unsigned int now);
 enum pieceResult piecesFetch(struct pieces *p, unsigned int now, const char *version,
                              const char *hash, unsigned int size, const struct tthRoot *root);
-enum pieceResult piecesResume(struct pieces *p, int file, unsigned int received);
+enum pieceResult piecesResume(struct pieces *p, int file, unsigned int *received,
+                              unsigned int original, int trusted);
 enum pieceResult piecesWrite(struct pieces *p, int file, unsigned int *received,
                              const void *data, unsigned int length, int ip);
 unsigned int piecesVerified(const struct pieces *p);

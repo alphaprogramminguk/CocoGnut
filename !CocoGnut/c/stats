@@ -1,257 +1,113 @@
-// CocoGnut statistics functions
-
 #include "cocognut.h"
 #include "stats.h"
-
 #include "connection_lib.h"
 
-void updateGnetStatIcon(window_handle win, int icon, int value,
-                        int total)
+// Count every packet, but format each affected column only once per tick.
+static int incomingChanged, outgoingChanged, entriesChanged;
+
+static void percentage(int icon, int value, int total)
 {
-  char tempstring[32];
-
-  if (total == 0)
-    Icon_SetText(win, icon, "0 (0.0%)");
-  else
-  {
-    // Prettify the values into the form of 2.4K
-    shortenedStringFromInt(value, tempstring, FALSE);
-
-    sprintf(tempstring, "%s (%.1f%%)", tempstring,
-            (float)(value * 100)/total);
-    Icon_SetText(win, icon, tempstring);
-  }
+  char number[16], text[32];
+  shortenedStringFromInt(value, number, FALSE);
+  sprintf(text, "%s (%.1f%%)", number, total ? value * 100.0 / total : 0.0);
+  Icon_SetText(ref->win.stats, icon, text);
 }
 
-void redisplayGnetStats(struct stats_gnet *stat, int icon)
+static void column(const struct stats_gnet *s, int icon)
 {
-  int                total;
-  window_handle win;
-
-  total = stat->total;
-  win   = ref->win.stats;
-
-  if (ref->win.viewing == ICON_STATISTICS)
-  {
-    updateGnetStatIcon(win, icon + 0, stat->pings,     total);
-    updateGnetStatIcon(win, icon + 2, stat->pongs,     total);
-    updateGnetStatIcon(win, icon + 4, stat->queries,   total);
-    updateGnetStatIcon(win, icon + 6, stat->queryhits, total);
-    updateGnetStatIcon(win, icon + 8, stat->pushs,     total);
-    updateGnetStatIcon(win, icon +10, total,           total);
-  }
-}
-
-void updateFailTotal(void)
-{
-  int total;
-  char tempstring[32];
-  window_handle win;
-
-  total = ref->gnet.stats.outgoing.totalfails;
-  win   = ref->win.stats;
-
-  if (ref->win.viewing == ICON_STATISTICS)
-  {
-    if (total == 0)
-      Icon_SetText(win, 33, "0 (0.0%)");
-    else
-    {
-      shortenedStringFromInt(total, tempstring, FALSE);
-
-      sprintf(tempstring, "%s (%.1f%%)", tempstring,
-              (float)(total * 100)/ref->gnet.stats.outgoing.total);
-      Icon_SetText(win, 33, tempstring);
-    }
-  }
-}
-
-void updateFailStat(int value, int othervalue,
-                    int icon, int total)
-{
-  char tempstring[32];
-  window_handle win;
-
-  win = ref->win.stats;
-
-  if (ref->win.viewing == ICON_STATISTICS)
-  {
-    if (value + othervalue == 0)
-    {
-      // This icon
-      Icon_SetText(win, icon, "0 (0.0%)");
-   }
-    else
-    {
-      shortenedStringFromInt(value, tempstring, FALSE);
-
-      sprintf(tempstring, "%s (%.1f%%)", tempstring,
-              (float)(value * 100)/(value+othervalue));
-      Icon_SetText(win, icon, tempstring);
-    }
-
-    updateFailTotal();
-  }
+  percentage(icon,      s->pings,     s->total);
+  percentage(icon + 2,  s->pongs,     s->total);
+  percentage(icon + 4,  s->queries,   s->total);
+  percentage(icon + 6,  s->queryhits, s->total);
+  percentage(icon + 8,  s->pushs,     s->total);
+  percentage(icon + 10, s->total,     s->total);
 }
 
 void statsIncrement(int type, int descriptor)
 {
-  int               value, othervalue = 0, icon = 10;
-  struct stats_gnet *stat;
-
-  switch (type)
-  {
-    case IN:
-      stat = &ref->gnet.stats.incoming;
-      break;
-
-    case OUT:
-      stat = &ref->gnet.stats.outgoing;
-      icon++;
-      break;
-
-    default:
-      return;
-      break;
-  }
-
+  struct stats_gnet *s;
+  if (type != IN && type != OUT)
+    return;
+  s = type == IN ? &ref->gnet.stats.incoming : &ref->gnet.stats.outgoing;
   switch (descriptor)
   {
-    case DESCRIPTOR_PING:
-      stat->pings++;
-      value = stat->pings;
-      break;
-
-    case DESCRIPTOR_PONG:
-      stat->pongs++;
-      value = stat->pongs;
-      if (type == OUT)
-        updateFailStat(stat->pongfails, value, 30, stat->totalfails);
-      break;
-
-    case DESCRIPTOR_BYE:
-      return;
-
-    case DESCRIPTOR_QUERY:
-      stat->queries++;
-      value = stat->queries;
-      break;
-
-    case DESCRIPTOR_QUERYHIT:
-      stat->queryhits++;
-      value = stat->queryhits;
-      if (type == OUT)
-        updateFailStat(stat->queryhitfails, value, 31,
-                       stat->totalfails);
-      break;
-
-    case DESCRIPTOR_PUSH:
-      stat->pushs++;
-      value = stat->pushs;
-      if (type == OUT)
-        updateFailStat(stat->pushfails, value, 32, stat->totalfails);
-      break;
-
-    case NONDESCRIPTOR_PONGFAIL:
-      stat->pongfails++;
-      value      = stat->pongfails;
-      othervalue = stat->pongs;
-      icon = 33;
-      break;
-
-    case NONDESCRIPTOR_QUERYHITFAIL:
-      stat->queryhitfails++;
-      value      = stat->queryhitfails;
-      othervalue = stat->queryhits;
-      icon = 31;
-      break;
-
-    case NONDESCRIPTOR_PUSHFAIL:
-      stat->pushfails++;
-      value      = stat->pushfails;
-      othervalue = stat->pushs;
-      icon = 32;
-      break;
-
-    default:
-      return;
+    case DESCRIPTOR_PING:           s->pings++;        break;
+    case DESCRIPTOR_PONG:           s->pongs++;        break;
+    case DESCRIPTOR_QUERY:          s->queries++;      break;
+    case DESCRIPTOR_QUERYHIT:       s->queryhits++;    break;
+    case DESCRIPTOR_PUSH:           s->pushs++;        break;
+    case NONDESCRIPTOR_PONGFAIL:    s->pongfails++;    break;
+    case NONDESCRIPTOR_QUERYHITFAIL: s->queryhitfails++; break;
+    case NONDESCRIPTOR_PUSHFAIL:    s->pushfails++;    break;
+    default: return;
   }
-
-  stat->total++;
-
-  if (descriptor <= 0xFF)
-    redisplayGnetStats(stat, icon);
+  s->total++;
+  if (descriptor > 0xff)
+    s->totalfails++;
+  if (type == IN)
+    incomingChanged = TRUE;
   else
-  {
-    stat->totalfails++;
-
-    updateFailStat(value, othervalue, icon, stat->totalfails);
-  }
-
-  if (type == OUT)
-    updateFailTotal();
+    outgoingChanged = TRUE;
 }
 
 void statsCoreIncrement(void)
 {
-  // Increment the number of entries in the recent table
-
-  char tempstring[16];
-
   ref->gnet.stats.core.r_entries++;
+  entriesChanged = TRUE;
+}
 
-  if (ref->win.viewing == ICON_STATISTICS)
-  {
-    sprintf(tempstring, "%d", ref->gnet.stats.core.r_entries);
-    Icon_SetText(ref->win.stats, ICON_STATS_RENTRIES, tempstring);
-  }
+static void entries(void)
+{
+  char text[16];
+  sprintf(text, "%d", ref->gnet.stats.core.r_entries);
+  Icon_SetText(ref->win.stats, ICON_STATS_RENTRIES, text);
+  entriesChanged = FALSE;
 }
 
 void statsCoreRedisplay(void)
 {
-  // Redisplay the Core Descriptor Tracking Tables stats
-
-  char               tempstring[16];
+  char text[16];
   window_handle win;
-  struct stats_core  *stats;
+  struct stats_core *s = &ref->gnet.stats.core;
+  if (ref->win.viewing != ICON_STATISTICS)
+    return;
+  win = ref->win.stats;
+  entries();
+  sprintf(text, "%d", s->r_size);
+  Icon_SetText(win, ICON_STATS_RSIZE, text);
+  sprintf(text, "%d", s->f_entries);
+  Icon_SetText(win, ICON_STATS_FENTRIES, text);
+  sprintf(text, "%d", s->f_size);
+  Icon_SetText(win, ICON_STATS_FSIZE, text);
+  sprintf(text, "%ds", s->r_estimation);
+  Icon_SetText(win, ICON_STATS_RESTIMATION, text);
+  sprintf(text, "%ds", s->f_timelasted);
+  Icon_SetText(win, ICON_STATS_FLASTED, text);
+}
 
-  if (ref->win.viewing == ICON_STATISTICS)
+void statsTick(void)
+{
+  if (ref->win.viewing != ICON_STATISTICS)
+    return;
+  if (incomingChanged)
+    column(&ref->gnet.stats.incoming, 10);
+  if (outgoingChanged)
   {
-    win   = ref->win.stats;
-    stats = &ref->gnet.stats.core;
-
-    sprintf(tempstring, "%d", stats->r_entries);
-    Icon_SetText(win, ICON_STATS_RENTRIES,    tempstring);
-    sprintf(tempstring, "%d", stats->r_size);
-    Icon_SetText(win, ICON_STATS_RSIZE,       tempstring);
-    sprintf(tempstring, "%d", stats->f_entries);
-    Icon_SetText(win, ICON_STATS_FENTRIES,    tempstring);
-    sprintf(tempstring, "%d", stats->f_size);
-    Icon_SetText(win, ICON_STATS_FSIZE,       tempstring);
-
-    sprintf(tempstring, "%ds", stats->r_estimation);
-    Icon_SetText(win, ICON_STATS_RESTIMATION, tempstring);
-    sprintf(tempstring, "%ds", stats->f_timelasted);
-    Icon_SetText(win, ICON_STATS_FLASTED,     tempstring);
+    const struct stats_gnet *s = &ref->gnet.stats.outgoing;
+    column(s, 11);
+    percentage(30, s->pongfails, s->pongfails + s->pongs);
+    percentage(31, s->queryhitfails, s->queryhitfails + s->queryhits);
+    percentage(32, s->pushfails, s->pushfails + s->pushs);
+    percentage(33, s->totalfails, s->total);
   }
+  if (entriesChanged)
+    entries();
+  incomingChanged = outgoingChanged = FALSE;
 }
 
 void redisplayStats(void)
 {
-  int               total;
-  struct stats_gnet *stat;
-
-  redisplayGnetStats(&ref->gnet.stats.incoming, 10);
-  redisplayGnetStats(&ref->gnet.stats.outgoing, 11);
-
-  stat  = &ref->gnet.stats.outgoing;
-  total = stat->totalfails;
-
-  updateFailStat(stat->pongfails,     stat->pongs,     30, total);
-  updateFailStat(stat->queryhitfails, stat->queryhits, 31, total);
-  updateFailStat(stat->pushfails,     stat->pushs,     32, total);
-
+  incomingChanged = outgoingChanged = TRUE;
   statsCoreRedisplay();
-
-  updateFailTotal();
+  statsTick();
 }

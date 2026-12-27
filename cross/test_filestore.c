@@ -1,0 +1,247 @@
+// Scan shared directories against a fake OS_GBPB, counting directory reads.
+#pragma GCC diagnostic ignored "-Wunused-parameter" // In the fakes
+#include <assert.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { int errnum; char errmess[252]; } os_error;
+typedef struct
+{
+  int loadaddr, execaddr, length, attrib, objtype, SIN;
+  char date[5], name[256];
+} filing_fulldirentry;
+typedef int sqlite_vm;
+enum { filing_FILE = 1, filing_DIRECTORY = 2 };
+enum { SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101 };
+
+struct file { int num; char *filename_lower; };
+struct filestore
+{
+  struct file *array;
+  int entries, arraysize;
+  unsigned int shared_kbytes;
+};
+static struct { struct { struct filestore filestore; } gnet; } state, *ref = &state;
+
+#define ENABLE_DATABASE
+#define debug(...) ((void)0)
+#define E(a) assert((a) == NULL)
+#define splashText(...) ((void)0)
+#define errorReport(...) (reports++)
+#define errorReportFatal(...) (assert(full), reports++)
+
+// Root, Root.Dir and Root.Dir.Dir each have FILES files, and all but the last
+// have the next directory in the middle
+#define LEVELS 3
+#define FILES 100
+#define TOTAL (LEVELS * FILES)
+
+static int calls, inserted, empty, oom, fail, lie, stall, noPath, full, errors, reports;
+static char seen[TOTAL];
+
+static void *allocate(size_t n)
+{
+  // Paths are the only small allocations made by the scan itself
+  if ((oom && n == 2048) || (noPath && n < 64))
+    return NULL;
+  return malloc(n);
+}
+
+static void leaf(int level, int i, char *name)
+{
+  // Every length of padding, and one name of the longest length (255)
+  if (level < LEVELS - 1 && i == FILES / 2)
+    strcpy(name, "Dir");
+  else
+  {
+    int n = sprintf(name, "%c%d", 'r' + level, i > FILES / 2 &&
+                    level < LEVELS - 1 ? i - 1 : i);
+    int pad = i == 7 ? 255 - n : i % 4;
+    memset(name + n, '_', pad);
+    name[n + pad] = 0;
+  }
+}
+
+static os_error *Filing_ReadFullDirEntry(const char *dir,
+    filing_fulldirentry *buf, int *number, int *offset, int size, char *match)
+{
+  static os_error broken;
+  int level = (strlen(dir) - 4) / 4;
+  int total = level < LEVELS - 1 ? FILES + 1 : FILES;
+  int used = 0, n = 0, wanted = *number;
+  char name[256], *out = (char *)buf;
+
+  assert(!strcmp(match, "*") && *offset >= 0 && wanted > 0);
+  calls++;
+  if (calls == fail)
+    return &broken; // Leaves the counts alone, as the real one may
+  if (stall)
+  {
+    *number = 0; // And the offset stays where it is
+    return NULL;
+  }
+  // RISC OS may return nothing without having reached the end. The offset
+  // is its own business: here 1000 marks that it has done so
+  if (empty && *offset < 1000)
+  {
+    *number = 0;
+    *offset += 1000;
+    return NULL;
+  }
+  *offset %= 1000;
+  while (n < wanted && *offset < total)
+  {
+    size_t length;
+    filing_fulldirentry e = {0};
+    leaf(level, *offset, name);
+    length = (offsetof(filing_fulldirentry, name) + strlen(name) + 4) & ~3u;
+    if (used + length > (size_t)size)
+      break;
+    e.objtype = strcmp(name, "Dir") ? filing_FILE : filing_DIRECTORY;
+    e.length = 2048;
+    memcpy(out + used, &e, offsetof(filing_fulldirentry, name));
+    strcpy(out + used + offsetof(filing_fulldirentry, name), name);
+    used += length;
+    n++;
+    ++*offset;
+  }
+  assert(n || *offset >= total);
+  *number = n;
+  if (lie == 2 && calls == 1)
+  {
+    // A name too long for its field, though it ends inside the buffer
+    memset(out, 0, size);
+    memset(out + offsetof(filing_fulldirentry, name), 'r', 300);
+    *number = 1;
+  }
+  if (lie == 1 && calls == 1)
+  {
+    // More entries than there are, and no end to the last name
+    memset(out + used, 'x', size - used);
+    *number = 1000;
+  }
+  if (*offset >= total)
+    *offset = -1;
+  return NULL;
+}
+
+static void swiError(os_error *e) { assert(e); errors++; }
+
+static int filestoreInsertFile(filing_fulldirentry *entry, int dirnum, int *num)
+{
+  int level = entry->name[0] - 'r', i = atoi(entry->name + 1);
+  char name[256];
+  assert(dirnum == 1 && level >= 0 && level < LEVELS && i >= 0 && i < FILES);
+  leaf(level, level < LEVELS - 1 && i >= FILES / 2 ? i + 1 : i, name);
+  assert(!strcmp(name, entry->name));
+  i += level * FILES;
+  assert(!seen[i]);
+  seen[i] = 1;
+  *num = ++inserted;
+  return SQLITE_OK;
+}
+
+static int databaseEscape(char *s, char **out) { *out = strdup(s); return 0; }
+static int databaseQueryReportPrintf(char *sql, sqlite_vm **vm, ...)
+{
+  return SQLITE_OK;
+}
+static int databaseStep(sqlite_vm *vm, int *cols, const char ***data,
+                        const char ***names)
+{
+  static const char *row[] = {"1"};
+  *data = row;
+  return SQLITE_ROW;
+}
+static int databaseFinaliseReport(sqlite_vm *vm) { return SQLITE_OK; }
+static int databaseLastInsertRowID(void) { return 1; }
+static int vectorExtend(void *p, int size, int *entries, int *array)
+{
+  assert(full);
+  return 0;
+}
+static char *filestoreFoldName(char *name) { return strdup(name); }
+
+#define malloc allocate
+#include "filestore-code.h"
+#undef malloc
+
+static int scan(void)
+{
+  static struct file files[TOTAL];
+  int i;
+
+  for (i = 0; i < ref->gnet.filestore.entries; i++)
+    free(files[i].filename_lower);
+  ref->gnet.filestore = (struct filestore){files, 0, full ? full : TOTAL, 0};
+  calls = inserted = errors = reports = 0;
+  memset(seen, 0, sizeof(seen));
+  filestoreScanDir("Root");
+  return calls;
+}
+
+int main(void)
+{
+  int batched, single;
+
+  batched = scan();
+  assert(inserted == TOTAL && ref->gnet.filestore.entries == TOTAL);
+  assert(ref->gnet.filestore.shared_kbytes == 2u * TOTAL && !reports);
+
+  empty = 1;
+  scan();
+  assert(inserted == TOTAL && !reports);
+  empty = 0;
+
+  oom = 1;
+  single = scan();
+  assert(inserted == TOTAL && !reports);
+  oom = 0;
+
+  // A failed read ends that directory only, and does not loop
+  fail = 1;
+  assert(scan() == 1 && errors == 1 && !inserted);
+  fail = 3; // Inside Root.Dir or below
+  scan();
+  assert(errors == 1 && inserted >= FILES / 2 && inserted < TOTAL);
+  fail = 0;
+
+  // So does a record that runs off the end of the buffer, or a name that
+  // overflows its field
+  lie = 1;
+  scan();
+  assert(reports == 1 && inserted < TOTAL);
+  lie = 2;
+  assert(scan() == 1 && reports == 1 && !inserted);
+  lie = 0;
+
+  // No entries and no progress must not loop
+  stall = 1;
+  assert(scan() == 1 && reports == 1 && !inserted);
+  stall = 0;
+
+  // With no memory for the subdirectory's name, the rest is still read
+  noPath = 1;
+  scan();
+  assert(reports == 1 && inserted == FILES);
+  noPath = 0;
+
+  // The file list cannot grow, inside a subdirectory. The leak check sees
+  // that the buffers are freed
+  full = FILES / 2 + 10;
+  scan();
+  assert(reports >= 2 && inserted == full);
+  full = 0;
+
+  printf("filestore: %d files in %d directories, %d directory reads "
+         "(%d one at a time)\n", TOTAL, LEVELS, batched, single);
+  assert(batched * 10 < single);
+
+  fail = -1;
+  scan();
+  while (ref->gnet.filestore.entries)
+    free(ref->gnet.filestore.array[--ref->gnet.filestore.entries].filename_lower);
+  return 0;
+}

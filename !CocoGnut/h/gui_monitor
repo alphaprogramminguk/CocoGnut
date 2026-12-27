@@ -1,4 +1,5 @@
-extern void monitorReInit(int entries);
+extern void monitorResize(char *text);
+extern void monitorTick(void);
 extern void monitorInit(void);
 extern void monitorView(void);
 extern void monitorNewEntry(char entry[]);

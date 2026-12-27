@@ -657,6 +657,7 @@ struct download
     char   *pathname;         // Full path filename of the song
     char   *destination;      // Pending Filer_Action destination
     int    index;             // Index of the song
+    char   moved;
     char   flagPush;
     char   flagBusy;
     struct gnet_id serventid; // Servent identifier for pushes

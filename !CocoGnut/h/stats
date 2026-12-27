@@ -1,9 +1,4 @@
-extern void updateGnetStatIcon(window_handle win, int icon, int value,
-                               int total);
-extern void redisplayGnetStats(struct stats_gnet *stat, int icon);
-extern void updateFailTotal(void);
-extern void updateFailStat(int value, int othervalue,
-                           int icon, int total);
+extern void statsTick(void);
 extern void statsIncrement(int type, int descriptor);
 extern void statsCoreIncrement(void);
 extern void statsCoreRedisplay(void);

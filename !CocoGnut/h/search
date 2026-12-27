@@ -10,7 +10,7 @@ extern int vectorExtend(void *ptr, int structsize, int *entries, int *ref);
 extern void searchClearCurrent(void);
 extern void searchDownloadFiles(void);
 extern void deleteSearchIcons(void);
-extern void searchScrolledWindow(event_pollblock *event);
+extern void searchScrolledWindow(void);
 extern struct result *searchSelected(void);
 extern void searchSort(int column);
 extern void searchToggle(void);

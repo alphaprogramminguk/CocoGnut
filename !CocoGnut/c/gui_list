@@ -17,7 +17,8 @@
 // This
 int arrayposFromIconBase(int icon, int type);
 int getFirstSearch(void);
-int getAmountSearch(void);
+
+static int firstRow; // Search row held by icon zero
 
 // General List Windows
 
@@ -882,29 +883,33 @@ void createSearchLineRedraw(struct result *result, int number)
 
 int getFirstSearch(void)
 {
-  // Returns the array position of the first search to be displayed in
-  // the search window
+  // Returns the row of the first search result that has icons
 
-  int firstSearch, selectedSearch;
-
-  selectedSearch = ref->gnet.selectedsearch;
-  firstSearch    = (- ref->gnet.search[selectedSearch].windowpos) / 40;
-
-  if (firstSearch < 0)
-    firstSearch = 0;
-
-  return firstSearch;
+  return firstRow;
 }
 
-int getAmountSearch(void)
+int updateSearchIcons(void)
 {
-  return layoutSearchRows();
+  // Recreates the search icons if they do not cover the visible rows.
+  // Returns TRUE if it did. The caller redraws anything that has changed
+
+  int i, first = firstRow, count = ref->gnet.searchicons;
+  struct search *search = &ref->gnet.search[ref->gnet.selectedsearch];
+
+  if (!layoutSearchRows(search->windowpos, searchRowCount(), &first, &count))
+    return FALSE;
+  deleteSearchIcons();
+  firstRow = first;
+  for (i = first; i < first + count; i++)
+    createSearchLine(&search->array[searchRow(i)], i);
+  ref->gnet.searchicons = count;
+  return TRUE;
 }
 
 void redrawSearch(int searchnum)
 {
   char *text, tempstring[32];
-  int i, first, end, maxScroll;
+  int maxScroll;
   struct search *search;
   convert_block coords;
 
@@ -915,7 +920,7 @@ void redrawSearch(int searchnum)
   if (!ref->gnet.searches)
   {
     Icon_SetText(ref->win.main, ICON_SEARCH_CURTEXT, "(None)");
-    Window_ForceWholeRedraw(ref->win.search);
+    layoutRedraw(ref->win.search);
     return;
   }
 
@@ -926,14 +931,8 @@ void redrawSearch(int searchnum)
     maxScroll = 0;
   if (search->windowpos < -maxScroll)
     search->windowpos = -maxScroll;
-  first = getFirstSearch();
-  end = first + getAmountSearch();
-  if (end > searchRowCount())
-    end = searchRowCount();
-  for (i = first; i < end; i++)
-    createSearchLine(&search->array[searchRow(i)], i);
-  ref->gnet.searchicons = end - first;
-  Window_ForceWholeRedraw(ref->win.search);
+  updateSearchIcons();
+  layoutRedraw(ref->win.search);
 
   // Update text at bottom of window
 

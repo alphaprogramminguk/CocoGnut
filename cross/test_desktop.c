@@ -17,6 +17,8 @@ static struct {
 static unsigned int now, wait, eventCost, ioCost;
 static int calls, checking, clicks, quit, downloads, uploads, checks, moving;
 static struct meter meters[2];
+static int monitorTicks;
+static void monitorTick(void) { monitorTicks++; }
 #define Time_Monotonic() now
 const struct meter *bandwidthTotal(int direction) { return meters + direction; }
 static void Event_PollIdle(unsigned int delay)
@@ -94,6 +96,7 @@ int main(void)
   }
   d->progressPending = u->progressPending = TRUE;
   d->status = STATUS_STOPPED;
+  assert(monitorTicks == 4);
   u->status = STATUS_COMPLETED;
   desktopProgress(UINT_MAX - 5);
   assert(downloads == 4 && uploads == 4);

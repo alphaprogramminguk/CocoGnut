@@ -4,9 +4,10 @@
 extern void layoutOpen(window_openblock *request);
 extern void layoutRemove(void);
 extern void layoutExtent(window_handle win, int height);
+extern void layoutRedraw(window_handle win);
 extern int layoutWidth(void);
 extern int layoutHeight(void);
-extern int layoutSearchRows(void);
+extern int layoutSearchRows(int scroll, int rows, int *first, int *count);
 extern int layoutEdge(int type, int index);
 extern int layoutColumn(event_pollblock *event);
 extern BOOL layoutClick(event_pollblock *event);
