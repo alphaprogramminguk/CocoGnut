@@ -33,5 +33,6 @@ extern FILE *optionsStage(void);
 extern int optionsCommit(void);
 extern int optionsSave(const int *values);
 extern int optionsShare(const char *path);
+extern int optionsUnshare(const char *path);
 
 #endif

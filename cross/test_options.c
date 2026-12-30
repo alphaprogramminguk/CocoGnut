@@ -99,9 +99,17 @@ int main(void)
   assert(optionsShare("SCSI::Disc.$.B") && optionsShare("scsi::disc.$.b"));
   checkFile(CHOICES_FILE, "DirUpload=A\r\n|DirUpload=B\r\nLast=1\r\nDirUpload=SCSI::Disc.$.B\r\n");
   writeFile(CHOICES_NEW, "pending");
-  assert(!optionsShare("SCSI::Disc.$.C"));
+  assert(!optionsShare("SCSI::Disc.$.C") && !optionsUnshare("A"));
   checkFile(CHOICES_NEW, "pending");
   assert(!remove(CHOICES_NEW));
+  // Only its own lines go, wherever they are, and comments stay.
+  assert(optionsUnshare("scsi::disc.$.B"));
+  checkFile(CHOICES_FILE, "DirUpload=A\r\n|DirUpload=B\r\nLast=1\r\n");
+  assert(optionsUnshare("B") && optionsUnshare("DirUpload"));
+  checkFile(CHOICES_FILE, "DirUpload=A\r\n|DirUpload=B\r\nLast=1\r\n");
+  writeFile(CHOICES_FILE, "DirUpload=A\nDirUpload=AB\nDirUpload=a");
+  assert(optionsUnshare("A"));
+  checkFile(CHOICES_FILE, "DirUpload=AB\n");
 
   writeFile(CHOICES_FILE, "MaxDownloads=0\nMaxUploads=0\nMaxSingleHost=0\n"
             "MaxSourcesPerDownload=9\nUseTigerTrees=invalid\nDownloadTimeout=3601\n"

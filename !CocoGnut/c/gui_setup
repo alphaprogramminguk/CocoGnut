@@ -41,7 +41,7 @@ void setupMenus(icon_handle baricon)
   Screen_CacheModeInfo();
 
   // Create icon bar menu
-  strcpy(menu, ">Info,Help...,Configure...,Quit");
+  strcpy(menu, ">Info,Help...,Configure...,Shared folders...,Quit");
   ref->menu.iconbar = Menu_New("CocoGnut", menu);
 
   #ifndef DEBUG_ONLYSTARTUP
@@ -103,7 +103,7 @@ void setupMenus(icon_handle baricon)
 
     // Create 'Active upload' menu
 
-    strcpy(menu, "Upload|Clear Completed,Clear Aborted");
+    strcpy(menu, "Upload|Clear Completed,Clear Aborted|Shared folders...");
     ref->menu.upload = Menu_New("Uploads", menu);
     Menu_AddSubMenu(ref->menu.upload, 0, ref->menu.uploadsub);
   #endif

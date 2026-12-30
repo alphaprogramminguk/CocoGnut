@@ -275,3 +275,26 @@ int optionsShare(const char *path)
 {
   return save(addShare, path);
 }
+
+static int dropShare(FILE *file, FILE *out, const void *data)
+{
+  char line[CHOICES_LINE];
+  int n;
+
+  while ((n = choicesLine(file, line)) > 0)
+  {
+    size_t length = strcspn(line, "\r\n");
+    char end = line[length];
+    line[length] = 0;
+    if (!strncmp(line, "DirUpload=", 10) && !strcasecmp(line + 10, data))
+      continue;
+    line[length] = end;
+    fputs(line, out);
+  }
+  return n == 0 && !ferror(out);
+}
+
+int optionsUnshare(const char *path)
+{
+  return save(dropShare, path);
+}

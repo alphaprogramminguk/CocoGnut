@@ -4,6 +4,7 @@
 #include "choices.h"
 #include "details.h"
 #include "diagnostics.h"
+#include "shares.h"
 #include "layout.h"
 #include "gui_list.h"
 #include "download.h"
@@ -20,7 +21,8 @@ char desktopInfo[MAX_DOWNLOADS][64];
 BOOL desktopEvent(event_pollblock *event)
 {
   int col;
-  if (choicesEvent(event) || detailsEvent(event) || diagnosticsEvent(event))
+  if (choicesEvent(event) || detailsEvent(event) || diagnosticsEvent(event) ||
+      sharesEvent(event))
     return TRUE;
   if (event->type == event_KEY)
     return searchFilterClick(event);

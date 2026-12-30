@@ -79,7 +79,7 @@ for i in range(53):
 EOF
 sed -En '/^#define (ICON_MONITOR |MONITOR_)/p; /^struct monitor$/,/^ *};/p' "$app/h/cocognut" > "$work/monitor-types.h"
 sed -En '/^static int pending;/p; /^void monitor(Init|Resize|NewEntry|Tick)\(/,/^}/p' "$app/c/gui_monitor" > "$work/monitor-code.h"
-sed -En '/^#define FILESTORE_DIR_BUFFER/p; /^(static )?(void|int) filestore(ScanDir|Inside|Overlaps|Share)\(/,/^}/p' "$app/c/filestore" > "$work/filestore-code.h"
+sed -En '/^#define FILESTORE_DIR_BUFFER/p; /^(static )?(void|int) filestore(ScanDir|ScanAll|Inside|IsShared|Overlaps|Changed|Share|Rescan|Unshare)\(/,/^}/p; /^struct file \*filestoreFileInfo\(/,/^}/p' "$app/c/filestore" > "$work/filestore-code.h"
 sed -En '/^#define OVERSCAN /p; /^(static )?int (clamp|layoutSearchRows|getFirstSearch|updateSearchIcons)\(.*\)$/,/^}/p; /^static void refreshHits\(/,/^}/p' "$app"/c/{layout,gui_list,search} > "$work/hits-code.h"
 for n in layout hits bg_file diagnostics peer_tls hash desktop check stats monitor filestore; do
   gcc "${flags[@]}" -I"$work" "$here/test_$n.c" -o "$work/test_$n"

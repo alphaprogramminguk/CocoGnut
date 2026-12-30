@@ -173,18 +173,24 @@ Sharing
 -------
 
 CocoGnut shares nothing until you tell it to, and there is no upload
-directory to begin with. The bottom of the Uploads page shows what you are
-sharing.
+directory to begin with. The bottom of the Uploads page shows how much you
+are sharing. Click on Shared folders there, or choose it from the icon bar
+menu, to see the list.
 
-To share a directory, drag it to the Uploads page and choose OK. You do not
-need to restart CocoGnut. You can share up to 32 of them, and CocoGnut may
-stop for a while as it reads a large one. Everything inside is shared,
-including any directories, so choose carefully. New files are noticed the
-next time CocoGnut starts. Finished downloads are only shared if you add the
-Complete directory.
+To share a directory, drag it from the Filer to the Shared folders window or
+the Uploads page and choose OK. You do not need to restart CocoGnut. You can
+share up to 32 of them, and CocoGnut may stop for a while as it reads a
+large one. Everything inside is shared, including any directories, so choose
+carefully. Finished downloads are only shared if you add the Complete
+directory.
 
-To stop sharing one, choose Configure from the icon bar menu, then Advanced
-(text). Remove its DirUpload line, save the file and restart CocoGnut.
+CocoGnut notices new files when it starts. To share them sooner, click on
+Look for new files in the Shared folders window. It has to read each new
+file before people can find it by checksum, which happens in the background.
+
+To stop sharing one, click on it in the Shared folders window, then on Stop
+sharing. Your files stay where they are. An upload that has already started
+is allowed to finish.
 
 Only share files that you have the right to pass on. Other people on the
 network can see your IP address.
@@ -335,8 +341,8 @@ MaxUploadsSingleHost: How many uploads one IP address can use at once. The
 default is two of the three slots. If you allow more than one upload,
 CocoGnut always leaves at least one slot for a different address.
 
-DirUpload: A directory to share. Use one line for each. Dragging one to the
-Uploads page adds its line.
+DirUpload: A directory to share. Use one line for each. The Shared folders
+window adds and removes these lines for you.
 
 Leave Version alone.
 

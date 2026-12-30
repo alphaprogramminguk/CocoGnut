@@ -1,0 +1,158 @@
+// The Shared folders window
+
+#include "cocognut.h"
+#include "shares.h"
+#include "choices.h"
+#include "filestore.h"
+#include "layout.h"
+
+#ifdef ENABLE_FILESTORE
+
+#define SHOWN 64
+
+static window_handle window = -1;
+static icon_handle rows[FILESTORE_DIR_DEFAULT], stop, rescan;
+static char names[FILESTORE_DIR_DEFAULT][SHOWN];
+static int count, selected;
+
+static int createShares(void)
+{
+  int i, length;
+  const char *path;
+
+  count = ref->gnet.settings.dirs;
+  selected = -1;
+  window = dialogCreate("Shared folders", 1064, 152 + (count ? count : 1) * 44);
+  if (window == -1)
+    return FALSE;
+  // The buttons come first as a long list may have to scroll
+  stop = dialogIcon(window, 16, 16, 240, "Stop sharing", 0, DLG_BUTTON);
+  rescan = dialogIcon(window, 280, 16, 320, "Look for new files", 0, DLG_BUTTON);
+  if (stop == -1 || rescan == -1 ||
+      dialogIcon(window, 16, 76, 1032, "Drag a folder here to share everything in it.",
+                 0, DLG_LABEL) == -1)
+    return FALSE;
+  Icon_Shade(window, stop);
+  for (i = 0; i < count; i++)
+  {
+    // The end of a long name says more than the start
+    path = ref->gnet.settings.dir_shared[i].location;
+    length = strlen(path);
+    if (length < SHOWN)
+      strcpy(names[i], path);
+    else
+      sprintf(names[i], "...%s", path + length - (SHOWN - 4));
+    rows[i] = dialogIcon(window, 16, 136 + i * 44, 1032, names[i], SHOWN, DLG_ROW);
+    if (rows[i] == -1)
+      return FALSE;
+  }
+  return count || dialogIcon(window, 16, 136, 1032, "You are not sharing anything.",
+                             0, DLG_LABEL) != -1;
+}
+
+static int build(void)
+{
+  if (createShares())
+    return TRUE;
+  if (window != -1)
+    Wimp_DeleteWindow(window);
+  window = -1;
+  errorReport(0, "Unable to create the Shared folders window");
+  return FALSE;
+}
+
+void sharesOpen(void)
+{
+  if (window != -1 || build())
+    Window_Show(window, window != -1 && Window_IsOpen(window) ? open_WHEREVER : open_CENTERED);
+}
+
+void sharesRefresh(void)
+{
+  // Makes the window again, as its height depends on the list, without
+  // moving its top
+
+  window_state old, new;
+  int height;
+
+  if (window == -1)
+    return;
+  Wimp_GetWindowState(window, &old);
+  Wimp_DeleteWindow(window);
+  window = -1;
+  if (!build())
+    return;
+  Wimp_GetWindowState(window, &new);
+  height = new.openblock.screenrect.max.y - new.openblock.screenrect.min.y;
+  new.openblock.screenrect.min.x = old.openblock.screenrect.min.x;
+  new.openblock.screenrect.max.x = old.openblock.screenrect.max.x;
+  new.openblock.screenrect.max.y = old.openblock.screenrect.max.y;
+  new.openblock.screenrect.min.y = old.openblock.screenrect.max.y - height;
+  new.openblock.behind = -1;
+  Wimp_OpenWindow(&new.openblock);
+}
+
+BOOL sharesWindow(window_handle w)
+{
+  return window != -1 && w == window;
+}
+
+const char *sharesHelp(mouse_block *mouse)
+{
+  int i;
+  if (!sharesWindow(mouse->window))
+    return NULL;
+  if (mouse->icon == stop)
+    return "\\Sstop sharing the chosen folder. Its files stay on your disc.";
+  if (mouse->icon == rescan)
+    return "\\Slook through these folders again for files that have been added or removed.";
+  for (i = 0; i < count; i++)
+    if (mouse->icon == rows[i])
+      return ref->gnet.settings.dir_shared[i].location;
+  return "These are the folders that other people can download from. Drag a "
+         "folder here to share it.";
+}
+
+BOOL sharesEvent(event_pollblock *event)
+{
+  int i;
+  icon_handle icon;
+
+  if (event->type == event_CLOSE && sharesWindow(event->data.openblock.window))
+  {
+    Wimp_DeleteWindow(window);
+    window = -1;
+    return TRUE;
+  }
+  if (event->type != event_CLICK)
+    return FALSE;
+  if (layoutSharesButton(&event->data.mouse))
+  {
+    if (event->data.mouse.button.data.menu)
+      return FALSE;
+    sharesOpen();
+    return TRUE;
+  }
+  if (!sharesWindow(event->data.mouse.window))
+    return FALSE;
+  if (event->data.mouse.button.data.menu)
+    return TRUE;
+  icon = event->data.mouse.icon;
+  if (icon == stop && selected >= 0)
+    filestoreUnshare(selected); // Makes the window again
+  else if (icon == rescan)
+    filestoreRescan();
+  else
+    for (i = 0; i < count; i++)
+      if (icon == rows[i])
+      {
+        if (selected >= 0)
+          Icon_Deselect(window, rows[selected]);
+        selected = i;
+        Icon_Select(window, rows[i]);
+        Icon_Unshade(window, stop);
+      }
+  return TRUE;
+}
+
+#endif

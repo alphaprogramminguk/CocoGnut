@@ -13,7 +13,7 @@ objs =  o.bigfile o.charset o.namefont o.connection_lib o.download o.gnet_con_in
 	o.statesave o.timeout o.debug o.gnet_core o.security o.help \
 	o.database o.qrp o.hashfuncs o.hash o.wire o.netstream o.uhc o.vendor \
 	o.ranges o.tth o.thex o.pieces o.magnet o.magnetio o.bandwidth \
-	o.options o.choices o.layout o.resultview o.details o.desktop o.diagnostics o.discovery o.peer_tls
+	o.options o.choices o.layout o.resultview o.details o.desktop o.diagnostics o.shares o.discovery o.peer_tls
 
 # Compile options:
 #linkopts	= -mlibscl Desk:^.o.Desk -o !RunImage
@@ -80,6 +80,9 @@ o.discovery:	c.discovery
 
 o.diagnostics:	c.diagnostics
 		gcc $(compileropts) $(warnopts) -c -o diagnostics.o c.diagnostics
+
+o.shares:	c.shares
+		gcc $(compileropts) $(warnopts) -c -o shares.o c.shares
 
 o.details:	c.details
 		gcc $(compileropts) $(warnopts) -c -o details.o c.details

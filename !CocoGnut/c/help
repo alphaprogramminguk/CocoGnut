@@ -7,6 +7,7 @@
 
 #include "gui_list.h"
 #include "layout.h"
+#include "shares.h"
 #include "choices.h"
 #include "search.h"
 #include "stats.h"
@@ -108,7 +109,8 @@ void helpRequest(event_pollblock *event)
 
   pos = &event->data.message.data.helprequest.where;
 
-  if ((text = choicesHelp(pos)) != NULL || (text = searchFilterHelp(pos)) != NULL)
+  if ((text = choicesHelp(pos)) != NULL || (text = searchFilterHelp(pos)) != NULL ||
+      (text = sharesHelp(pos)) != NULL)
     helpReply(event, "%s", text);
 
   else
@@ -137,8 +139,14 @@ void helpRequest(event_pollblock *event)
     if (layoutSharing(pos))
     {
       helpReply(event, "What other people can download from you. Drag a folder here "
-                "to share it. To stop sharing one, choose Configure, then Advanced, "
-                "remove its DirUpload line and restart CocoGnut");
+                "to share it. Click on Shared folders to see or "
+                "remove them");
+      return;
+    }
+
+    if (layoutSharesButton(pos))
+    {
+      helpReply(event, "\\Ssee the folders that you share, and add or remove them.");
       return;
     }
 

@@ -10,3 +10,5 @@ extern struct dir *filestoreDirInfo(int index);
 extern void filestoreClear(void);
 extern void filestoreFreeFile(struct file *file);
 extern void filestoreShare(const char *folder);
+extern void filestoreUnshare(int index);
+extern void filestoreRescan(void);

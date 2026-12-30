@@ -1,7 +1,7 @@
 #ifndef COCOGNUT_CHOICES_H
 #define COCOGNUT_CHOICES_H
 
-enum { DLG_LABEL, DLG_BUTTON, DLG_DEFAULT, DLG_NUMBER, DLG_TEXT, DLG_TICK, DLG_TICKLABEL };
+enum { DLG_LABEL, DLG_BUTTON, DLG_DEFAULT, DLG_NUMBER, DLG_TEXT, DLG_TICK, DLG_TICKLABEL, DLG_ROW };
 
 // Offsets from top left, height 44 plus any border. A tick is two icons, box
 // then label. Keep title and text alive until deletion.

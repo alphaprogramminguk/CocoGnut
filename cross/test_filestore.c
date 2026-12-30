@@ -15,16 +15,23 @@ typedef struct
 } filing_fulldirentry;
 typedef int sqlite_vm;
 typedef enum { filing_FILE = 1, filing_DIRECTORY = 2 } filing_objtype;
+enum { FALSE, TRUE };
 enum { SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101 };
 
-struct file { int num; char *filename_lower; };
+struct dir { char *location; };
+struct file
+{
+  int num;
+  char *filename_lower, *filename, sha1[33];
+  struct dir *dir;
+  unsigned int size;
+};
 struct filestore
 {
   struct file *array;
   int entries, arraysize;
   unsigned int shared_kbytes;
 };
-struct dir { char *location; };
 #define FILESTORE_DIR_DEFAULT 32
 static struct
 {
@@ -168,10 +175,26 @@ static int databaseQueryReportPrintf(char *sql, sqlite_vm **vm, ...)
 static int databaseStep(sqlite_vm *vm, int *cols, const char ***data,
                         const char ***names)
 {
-  static const char *row[] = {"1"};
+  static const char *row[] = {"1", "x", "1", "1", "*"};
   *data = row;
   return SQLITE_ROW;
 }
+static char *place; // Where the database says a file is
+static struct dir *filestoreDirInfo(int index)
+{
+  struct dir *dir = calloc(1, sizeof(*dir));
+  dir->location = strdup(place);
+  return dir;
+}
+static void filestoreFreeFile(struct file *file)
+{
+  free(file->filename);
+  free(file->filename_lower);
+  free(file->dir->location);
+  free(file->dir);
+  free(file);
+}
+static void copyText(char *to, size_t size, const char *from) { snprintf(to, size, "%s", from); }
 static int databaseFinaliseReport(sqlite_vm *vm) { return SQLITE_OK; }
 static int databaseLastInsertRowID(void) { return 1; }
 static int vectorExtend(void *p, int size, int *entries, int *array)
@@ -203,6 +226,12 @@ static int Wimp_ReportErrorR(os_error *e, int flags, const char *name)
   return answer;
 }
 static int optionsShare(const char *path) { return saveFails ? 0 : ++saved; }
+static int unsaved;
+static int optionsUnshare(const char *path) { return !unsaved; }
+static int databaseQueryReportAndFinalise(char *sql) { return SQLITE_OK; }
+static void hashStop(void) { ref->gui.fileHash.id = -1; }
+static void searchStatusChanged(void) {}
+static void sharesRefresh(void) {}
 static void setupQRP(void) { told++; }
 static void queryQueueShared(void) { assert(told); told++; }
 static void hashScanAndStart(void) { told++; }
@@ -326,8 +355,50 @@ int main(void)
     assert(!strcmp(ref->gnet.settings.dir_shared[1].location, "Root"));
     filestoreShare("Root");
     assert(saved == 1 && ref->gnet.settings.dirs == 2);
-    free(ref->gnet.settings.dir_shared[1].location);
-    free(ref->gnet.config.dir_shared[1].location);
+    // Looking again finds the same files once, even in the middle of a hash
+    ref->gnet.settings.dirs = 2;
+    ref->gnet.settings.dir_shared[0] = ref->gnet.settings.dir_shared[1];
+    ref->gnet.config.dir_shared[0] = ref->gnet.config.dir_shared[1];
+    ref->gnet.settings.dirs = 1;
+    ref->gui.fileHash.id = 5;
+    memset(seen, 0, sizeof(seen));
+    told = 0;
+    filestoreRescan();
+    assert(told == 5 && ref->gnet.filestore.entries == TOTAL);
+    assert(ref->gnet.filestore.shared_kbytes == 2u * TOTAL);
+    // Stopping changes nothing if Choices cannot be saved. Copies go too
+    unsaved = 1;
+    reports = 0;
+    filestoreUnshare(0);
+    assert(reports == 1 && ref->gnet.settings.dirs == 1 && ref->gnet.filestore.entries == TOTAL);
+    unsaved = 0;
+    ref->gnet.settings.dirs = 3;
+    for (i = 1; i < 3; i++)
+    {
+      ref->gnet.settings.dir_shared[i].location = strdup(i == 1 ? "Root.Dir.Dir" : "root");
+      ref->gnet.config.dir_shared[i].location = strdup(i == 1 ? "Root.Dir.Dir" : "root");
+    }
+    memset(seen, 0, sizeof(seen));
+    reports = 0;
+    filestoreUnshare(0);
+    assert(ref->gnet.settings.dirs == 1 && ref->gnet.filestore.entries == FILES);
+    assert(reports == 1); // It says that Root.Dir.Dir is still shared
+    // A row left behind by a failed write is not served
+    {
+      static char *where[] = {"Root.Dir.Dir", "root.dir.dir.X", "Root.Dir", "Root.Dir.Dir2"};
+      for (i = 0; i < 4; i++)
+      {
+        struct file *file;
+        place = where[i];
+        file = filestoreFileInfo(1);
+        assert(!file == (i > 1));
+        if (file)
+          filestoreFreeFile(file);
+      }
+    }
+    filestoreUnshare(0);
+    assert(reports == 1);
+    assert(!ref->gnet.settings.dirs && !ref->gnet.filestore.entries && !ref->gnet.filestore.shared_kbytes);
     ref->gnet.settings.dirs = FILESTORE_DIR_DEFAULT;
     filestoreShare("SCSI::D.$.Other");
     assert(saved == 1 && asked == 4);

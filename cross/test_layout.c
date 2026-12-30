@@ -38,7 +38,7 @@ typedef struct {
   } icondata;
 } icon_createblock;
 enum { icon_SPRITE = 2, icon_INDIRECTED = 256, iconbtype_CLICK = 3 };
-enum { GRIP = 48, SHARING, DLG_LABEL };
+enum { GRIP = 48, SHARING, SHARES, DLG_LABEL, DLG_BUTTON };
 enum { drag_RESIZEWINDOW = 2, drag_FIXEDBOX, pane2_FIXED = 1, pane2_MAINTOP = 2, pane2_PANETOP = 4,
        LEGACY = 0, SWI_Wimp_ResizeIcon };
 enum { ICON_GNUTELLANET = 1, ICON_UPLOADS, ICON_DOWNLOADS, ICON_SEARCH, ICON_MONITOR,
@@ -120,6 +120,8 @@ static const char *sharingLine;
 static int dialogIcon(int win, int x, int top, int width, char *text, int size, int kind)
 {
   (void)x; (void)top; (void)width;
+  if (kind == DLG_BUTTON)
+    return SHARES;
   assert(win == MAIN && size == 80 && kind == DLG_LABEL);
   sharingLine = text;
   return SHARING;

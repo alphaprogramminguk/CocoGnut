@@ -72,6 +72,9 @@ icon_handle dialogIcon(window_handle w, int x, int top, int width,
       i->flags.data.sprite = 1;
       i->data.indirecttext.validstring = "Soptoff,opton";
       break;
+    case DLG_ROW:
+      i->flags.value |= icon_FILLED;
+      // Fall through
     case DLG_TICKLABEL:
       i->flags.data.buttontype = iconbtype_CLICK;
       break;

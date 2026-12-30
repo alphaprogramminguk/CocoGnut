@@ -4,7 +4,7 @@ A Gnutella file sharing client for the RISC OS desktop, originally released by
 Alpha Programming in 2003-2005 and updated in 2026 for today's Gnutella network.
 
 Version 2.0.0 is an alpha. It has been tested on RISC OS 5.30 in the RPCEmu
-emulator, but not yet on real hardware such as a Raspberry Pi.
+and QEMU emulators, but not yet on real hardware such as a Raspberry Pi.
 
 ## Running it
 
@@ -14,7 +14,8 @@ larger until you quit. You need RISC OS 3.50 or later, SharedUnixLibrary,
 CryptRandom and MimeMap (and CallASWI before RISC OS 3.70) in `!System`. Build it, copy the
 resulting `!RunImage,ff8` into `!CocoGnut`, and copy `!CocoGnut` to the RISC OS
 machine by a route that turns the `,xxx` suffixes into filetypes. The manual is
-in `!CocoGnut/Manual`.
+in `!CocoGnut/Manual`, as a web page and as
+[plain text](!CocoGnut/Manual/Text,fff).
 
 ## Building it
 

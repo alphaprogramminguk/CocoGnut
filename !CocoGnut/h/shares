@@ -1,0 +1,5 @@
+extern void sharesOpen(void);
+extern void sharesRefresh(void);
+extern BOOL sharesWindow(window_handle w);
+extern const char *sharesHelp(mouse_block *mouse);
+extern BOOL sharesEvent(event_pollblock *event);

@@ -72,9 +72,11 @@
     <p>The checksum shows that you got the file that was offered. It does not show that the file is safe, so be careful with programs from people you don't know.</p>
 
     <h2 id="sharing">Sharing</h2>
-    <p>CocoGnut shares nothing until you tell it to, and there is no upload directory to begin with. The bottom of the Uploads page shows what you are sharing.</p>
-    <p>To share a directory, drag it to the Uploads page and choose OK. You do not need to restart CocoGnut. You can share up to 32 of them, and CocoGnut may stop for a while as it reads a large one. Everything inside is shared, including any directories, so choose carefully. New files are noticed the next time CocoGnut starts. Finished downloads are only shared if you add the <code>Complete</code> directory.</p>
-    <p>To stop sharing one, choose Configure from the icon bar menu, then Advanced (text). Remove its <code>DirUpload</code> line, save the file and restart CocoGnut.</p>
+    <p>CocoGnut shares nothing until you tell it to, and there is no upload directory to begin with. The bottom of the Uploads page shows how much you are sharing. Click on Shared folders there, or choose it from the icon bar menu, to see the list.</p>
+    <p><img src="pics/shares.png" width="535" height="143" alt="The Shared folders window, listing two folders under the buttons Stop sharing and Look for new files"></p>
+    <p>To share a directory, drag it from the Filer to the Shared folders window or the Uploads page and choose OK. You do not need to restart CocoGnut. You can share up to 32 of them, and CocoGnut may stop for a while as it reads a large one. Everything inside is shared, including any directories, so choose carefully. Finished downloads are only shared if you add the <code>Complete</code> directory.</p>
+    <p>CocoGnut notices new files when it starts. To share them sooner, click on Look for new files in the Shared folders window. It has to read each new file before people can find it by checksum, which happens in the background.</p>
+    <p>To stop sharing one, click on it in the Shared folders window, then on Stop sharing. Your files stay where they are. An upload that has already started is allowed to finish.</p>
     <p>Only share files that you have the right to pass on. Other people on the network can see your IP address.</p>
 
     <h2 id="window">The main window</h2>
@@ -125,7 +127,7 @@
       <tr><th scope="row"><code>MaxSingleHost</code></th><td>How many download connections to allow to the same IP address across all files. The default is 1.</td></tr>
       <tr><th scope="row"><code>MaxUploads</code></th><td>The most uploads to allow at once.</td></tr>
       <tr><th scope="row"><code>MaxUploadsSingleHost</code></th><td>How many uploads one IP address can use at once. The default is two of the three slots. If you allow more than one upload, CocoGnut always leaves at least one slot for a different address.</td></tr>
-      <tr><th scope="row"><code>DirUpload</code></th><td>A directory to share. Use one line for each. Dragging one to the Uploads page adds its line.</td></tr>
+      <tr><th scope="row"><code>DirUpload</code></th><td>A directory to share. Use one line for each. The Shared folders window adds and removes these lines for you.</td></tr>
     </table>
     <p>Leave <code>Version</code> alone.</p>
 

@@ -152,7 +152,7 @@ static struct pane {
   int height, content, title;
   int extentWidth, extentHeight;
 } panes[4];
-static int count, initialised, pressed, dragging, origin, grip = -1, sharing = -1;
+static int count, initialised, pressed, dragging, origin, grip = -1, sharing = -1, shares = -1;
 static char sharingText[80];
 
 static int group(int type)
@@ -210,6 +210,7 @@ static void createGrip(void)
   create.icondata.data.indirectsprite.nameisname = 6;
   E(Wimp_CreateIcon(&create, &grip));
   sharing = dialogIcon(ref->win.main, 0, 0, 100, sharingText, sizeof sharingText, DLG_LABEL);
+  shares = dialogIcon(ref->win.main, 0, 0, 288, "Shared folders...", 0, DLG_BUTTON);
 }
 
 BOOL layoutGrip(mouse_block *mouse)
@@ -220,6 +221,11 @@ BOOL layoutGrip(mouse_block *mouse)
 BOOL layoutSharing(mouse_block *mouse)
 {
   return sharing >= 0 && mouse->window == ref->win.main && mouse->icon == sharing;
+}
+
+BOOL layoutSharesButton(mouse_block *mouse)
+{
+  return shares >= 0 && mouse->window == ref->win.main && mouse->icon == shares;
 }
 
 static void spinner(int icon, int x, int y)
@@ -236,7 +242,7 @@ static void describeSharing(void)
             ref->gnet.filestore.entries, ref->gnet.filestore.entries == 1 ? "" : "s",
             ref->gnet.settings.dirs, ref->gnet.settings.dirs == 1 ? "" : "s");
   else
-    strcpy(sharingText, "Sharing nothing. Drag a folder here to share it");
+    strcpy(sharingText, "Sharing nothing. Drag a folder here to share");
 }
 
 void layoutShared(void)
@@ -269,13 +275,17 @@ static void controls(int tall)
 #endif
   if (sharing >= 0 && ref->win.viewing != ICON_UPLOADS)
     hideMainIcon(sharing);
+  if (shares >= 0 && ref->win.viewing != ICON_UPLOADS)
+    hideMainIcon(shares);
   switch (ref->win.viewing)
   {
 #ifdef ENABLE_FILESTORE
     case ICON_UPLOADS:
       describeSharing();
       if (sharing >= 0)
-        resizeIcon(win, sharing, LEFT, y+4, end-LEFT, 44);
+        resizeIcon(win, sharing, LEFT, y+4, end-LEFT-300, 44);
+      if (shares >= 0)
+        resizeIcon(win, shares, end-288, y+4, 288, 44);
       break;
 #endif
     case ICON_GNUTELLANET:

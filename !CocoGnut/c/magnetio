@@ -9,6 +9,7 @@
 #include "database.h"
 #include "bigfile.h"
 #include "filestore.h"
+#include "shares.h"
 
 #define TEXT_FILE 0xFFF
 #define URI_FILE 0xF91
@@ -390,7 +391,7 @@ BOOL magnetMessage(event_pollblock *event)
   window = msg.data.dataload.window;
   type = msg.data.dataload.filetype;
   if (window != ref->win.main && window != ref->win.search &&
-      window != ref->win.upload &&
+      window != ref->win.upload && !sharesWindow(window) &&
       !(window == -2 && msg.data.dataload.icon == barIcon))
     return FALSE;
   if (action == message_DATALOAD)

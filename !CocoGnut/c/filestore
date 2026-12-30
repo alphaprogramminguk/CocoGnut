@@ -14,6 +14,7 @@
 #include "bg_file.h"
 #include "options.h"
 #include "layout.h"
+#include "shares.h"
 #include "qrp.h"
 #include "queryqueue.h"
 #include "gnet_main.h"
@@ -424,12 +425,54 @@ void filestoreScanDir(char *location)
   free(batch);
 }
 
+static int filestoreScanAll(void)
+{
+  // Reads all of the shared directories, inside a transaction
+
+  int i;
+
+  #ifdef ENABLE_DATABASE
+    // Set the database entries as 'not found', so we can delete them
+    // after scanning each directory
+
+    if (databaseQueryReportAndFinalise("UPDATE file SET found=0;")
+        != SQLITE_OK ||
+        databaseQueryReportAndFinalise("UPDATE dir SET found=0;")
+        != SQLITE_OK)
+    {
+      // Query failed
+
+      errorReport(0, "Could not update the list of shared files");
+      return FALSE;
+    }
+  #endif
+
+  for (i = 0; i < ref->gnet.settings.dirs; i++)
+  {
+    filestoreScanDir(ref->gnet.settings.dir_shared[i].location);
+  }
+
+  #ifdef ENABLE_DATABASE
+    // Remove all file entries that have not been found
+
+    if (databaseQueryReportAndFinalise(
+          "DELETE FROM file WHERE found==0") != SQLITE_OK)
+    {
+      // Delete failed
+
+      errorReport(0, "Could not remove old shared files from the database");
+      return FALSE;
+    }
+  #endif
+
+  return TRUE;
+}
+
 void filestoreCreate(void)
 {
   // Scans all the directories for shared files and creates the filestore
   // as appropriate
 
-  int              i;
   struct filestore *filestore;
 
   filestore = &ref->gnet.filestore;
@@ -462,39 +505,12 @@ void filestoreCreate(void)
                   "shared");
       return;
     }
-
-    // Set the database entries as 'not found', so we can delete them
-    // after scanning each directory
-
-    if (databaseQueryReportAndFinalise("UPDATE file SET found=0;")
-        != SQLITE_OK ||
-        databaseQueryReportAndFinalise("UPDATE dir SET found=0;")
-        != SQLITE_OK)
-    {
-      // Query failed
-
-      errorReport(0, "No files will be shared");
-      return;
-    }
   #endif
 
-  for (i = 0; i < ref->gnet.settings.dirs; i++)
-  {
-    filestoreScanDir(ref->gnet.settings.dir_shared[i].location);
-  }
+  if (!filestoreScanAll())
+    return;
 
   #ifdef ENABLE_DATABASE
-    // Remove all file entries that have not been found
-
-    if (databaseQueryReportAndFinalise(
-          "DELETE FROM file WHERE found==0") != SQLITE_OK)
-    {
-      // Delete failed
-
-      errorReport(0, "Could not remove old shared files from the database");
-      return;
-    }
-
     // Commit the filestore transaction
 
     if (databaseQueryReportAndFinalise("COMMIT TRANSACTION filestore")
@@ -530,6 +546,20 @@ static int filestoreInside(const char *path, const char *folder)
          (path[length] == 0 || path[length] == '.');
 }
 
+static int filestoreIsShared(const char *location)
+{
+  // The database can still have files from folders that are no longer shared,
+  // if it could not be written to
+
+  int i;
+
+  for (i = 0; i < ref->gnet.settings.dirs; i++)
+    if (filestoreInside(location, ref->gnet.settings.dir_shared[i].location))
+      return TRUE;
+
+  return FALSE;
+}
+
 static int filestoreOverlaps(const char *path, const char *folder)
 {
   // Whether either of these is, or is inside, the other. Choices can use
@@ -545,6 +575,21 @@ static int filestoreOverlaps(const char *path, const char *folder)
 
   free(full);
   return overlaps;
+}
+
+static void filestoreChanged(void)
+{
+  // Tells everything that depends on what is shared
+
+  setupQRP();
+  queryQueueShared();
+
+  if (ref->gui.fileHash.id == -1)
+    hashScanAndStart();
+
+  updateStatusIconShare(0);
+  layoutShared();
+  sharesRefresh();
 }
 
 void filestoreShare(const char *folder)
@@ -621,15 +666,90 @@ void filestoreShare(const char *folder)
 
   Hourglass_On();
   filestoreScanDir(path);
-  setupQRP();
-  queryQueueShared();
+  filestoreChanged();
   Hourglass_Off();
+}
 
-  if (ref->gui.fileHash.id == -1)
-    hashScanAndStart();
+void filestoreRescan(void)
+{
+  // Reads the shared folders again. Uploads in progress have their own copy
+  // of what they need, so carry on
 
-  updateStatusIconShare(0);
-  layoutShared();
+  struct filestore *filestore = &ref->gnet.filestore;
+
+  Hourglass_On();
+  hashStop();
+
+  while (filestore->entries > 0)
+    free(filestore->array[--filestore->entries].filename_lower);
+
+  filestore->shared_kbytes = 0;
+
+  filestoreScanAll();
+
+  // Try files that could not be read again, as at startup
+
+  databaseQueryReportAndFinalise("UPDATE file SET sha1='*' WHERE sha1='-'");
+
+  filestoreChanged();
+  searchStatusChanged();
+  Hourglass_Off();
+}
+
+void filestoreUnshare(int index)
+{
+  // Stops sharing a folder, and forgets it
+
+  struct dir *config   = ref->gnet.config.dir_shared;
+  struct dir *settings = ref->gnet.settings.dir_shared;
+  char *path = strdup(config[index].location), *full;
+  int  i, kept = 0;
+
+  if (path == NULL || !optionsUnshare(path))
+  {
+    errorReport(0, "Could not save this in your Choices, so the folder is " \
+                "still shared.");
+    free(path);
+    return;
+  }
+
+  // Choices may have had it more than once
+
+  for (i = 0; i < ref->gnet.settings.dirs; i++)
+  {
+    if (!strcasecmp(config[i].location, path))
+    {
+      free(config[i].location);
+      free(settings[i].location);
+    }
+    else
+    {
+      config[kept]     = config[i];
+      settings[kept++] = settings[i];
+    }
+  }
+
+  ref->gnet.settings.dirs = kept;
+
+  // A folder inside this one may be shared too, so only reading them all
+  // says what is left
+
+  filestoreRescan();
+
+  full = fullPath(path);
+
+  for (i = 0; i < kept; i++)
+  {
+    if (filestoreOverlaps(full ? full : path, settings[i].location))
+    {
+      errorReport(0, "Some of these files are still shared, because %s is " \
+                  "in the list too.", settings[i].location);
+      break;
+    }
+  }
+
+  free(full);
+  free(path);
 }
 
                         //////////////////////////////
@@ -848,7 +968,7 @@ struct file *filestoreFileInfo(int index)
       file->size           = strtoul(colsVal[3], NULL, 10);
 
       if (file->filename == NULL || file->filename_lower == NULL ||
-          file->dir == NULL)
+          file->dir == NULL || !filestoreIsShared(file->dir->location))
       {
         filestoreFreeFile(file);
         file = NULL;

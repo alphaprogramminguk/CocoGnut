@@ -143,6 +143,24 @@ void hashStart(int ID, char *filename)
   }
 }
 
+void hashStop(void)
+{
+  // Gives up on the present file, which will be started again if it is
+  // still shared
+
+  if (ref->gui.fileHash.id == -1)
+    return;
+
+  free(ref->gui.fileHash.buf);
+  ref->gui.fileHash.buf = NULL;
+
+  if (ref->gui.fileHash.file != 0)
+    bigClose(ref->gui.fileHash.file);
+
+  ref->gui.fileHash.file = 0;
+  ref->gui.fileHash.id   = -1;
+}
+
 void hashFinished(int success)
 {
   unsigned char rawDigest[20];

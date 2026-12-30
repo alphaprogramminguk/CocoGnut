@@ -237,9 +237,8 @@ int databaseQueryReportAndFinalise(char *sql)
 
   if (returnval != SQLITE_OK)
   {
-    // Query failed
+    // Query failed, so SQLite gave us nothing to finalise
 
-    databaseDiscardAndFinaliseReport(vm, NULL);
     return returnval;
   }
 
