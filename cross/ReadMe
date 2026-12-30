@@ -1,0 +1,23 @@
+CocoGnut 2.0.0 (alpha)
+======================
+
+CocoGnut searches for and shares files on the Gnutella network.
+
+To install it, copy the CocoGnut directory out of this archive to your hard
+disc, then double-click on !CocoGnut. The first time, it opens its
+configuration for you to check and save. Then double-click on it again.
+Downloads go in directories that it makes next to !CocoGnut.
+
+You need RISC OS 3.50 or later and an internet connection. You also need
+SharedUnixLibrary 1.07, CryptRandom 0.12 and MimeMap 0.10, or later versions,
+in !System. RISC OS 5 already has MimeMap. The PackMan package manager can
+install the SharedUnixLibrary and CryptRandom packages for you. RISC OS
+before 3.70 also needs CallASWI 0.02.
+
+This is an alpha, so please expect some faults and keep a backup of anything
+you care about. It shares nothing until you choose a folder. Please only
+download and share files that you have the right to copy.
+
+Press Menu over the icon and choose Help for the manual. The web site is
+https://alpha-programming.co.uk/software/cocognut/ and the source is at
+https://github.com/alphaprogramminguk/CocoGnut
