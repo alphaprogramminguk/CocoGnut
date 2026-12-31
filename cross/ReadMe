@@ -14,9 +14,10 @@ in !System. RISC OS 5 already has MimeMap. The PackMan package manager can
 install the SharedUnixLibrary and CryptRandom packages for you. RISC OS
 before 3.70 also needs CallASWI 0.02.
 
-As with any new program, keep a backup of anything you care about. If you find
-a fault, please report it at the GitHub address below. CocoGnut shares nothing until you choose a folder. Please only
-download and share files that you have the right to copy.
+As with any new program, keep a backup of anything you care about. If you
+find a fault, please report it at the GitHub address below. CocoGnut shares
+nothing until you choose a folder. Please only download and share files that
+you have the right to copy.
 
 Press Menu over the icon and choose Help for the manual. The web site is
 https://alpha-programming.co.uk/software/cocognut/ and the source is at
