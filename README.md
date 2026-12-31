@@ -3,8 +3,7 @@
 A Gnutella file sharing client for the RISC OS desktop, originally released by
 Alpha Programming in 2003-2005 and updated in 2026 for today's Gnutella network.
 
-Version 2.0.0 is an alpha. It has been tested on RISC OS 5.30 in the RPCEmu
-and QEMU emulators. It has also run on a Raspberry Pi 4's own processor, but in
+Version 2.0.0 has been tested on RISC OS 5.30 in the RPCEmu and QEMU emulators. It has also run on a Raspberry Pi 4's own processor, but in
 a virtual machine under Linux. Nobody has yet reported trying it on a computer
 that runs RISC OS directly.
 
